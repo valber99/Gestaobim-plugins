@@ -668,8 +668,10 @@ public static class RenderWindow
     }
 
     // Chaves do nome da vista ("{3D}") nao sao proibidas no Windows, mas sujam o caminho; aqui elas saem.
-    private static string Sanitize(string name) => string.Concat(name.Select(c =>
-        Path.GetInvalidFileNameChars().Contains(c) ? '_' : c == '{' || c == '}' ? ' ' : c)).Trim();
+    private static string Sanitize(string name) => string.Concat(name
+        .Replace("{", string.Empty)
+        .Replace("}", string.Empty)
+        .Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
 }
 
 /// <summary>Decodifica PNG, JPEG ou WebP com o WPF para pixels RGB (a conferencia da edicao aceita qualquer formato que o modelo devolver).</summary>
