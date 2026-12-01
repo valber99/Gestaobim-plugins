@@ -28,8 +28,24 @@ public static class RenderJob
             : (Math.Max(8, (int)Math.Round(longSide * aspect)), longSide);
     }
 
+    /// <summary>Proporcao largura/altura de um rotulo "4:3", "16:9" ou "4:1".</summary>
+    public static double AspectOf(string label)
+    {
+        var parts = (label ?? "").Split(':');
+        if (parts.Length == 2
+            && double.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var w)
+            && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var h)
+            && w > 0 && h > 0)
+            return w / h;
+        return 16.0 / 9.0;
+    }
+
     public static RenderPasses BuildPasses(Scene scene, Camera camera, RenderQuality quality, CameraMeta meta, ManifestOptions options)
     {
+        // O modelo de imagem so devolve as proporcoes que a API aceita (1:1, 4:3, 16:9...). Alargar a camera ate a mais proxima
+        // antes de rasterizar e o que mantem camadas, manifesto e render alinhados pixel a pixel; sem isso a edicao por mascara
+        // cai no lugar errado, porque o render volta com outra proporcao.
+        camera = camera.AdjustToAspect(AspectOf(SupportedAspectRatio(camera.Aspect)));
         var (w, h) = Resolution(quality, camera.Aspect);
         var raster = Rasterizer.Render(scene, camera, w, h);
         if (raster.Coverage().Count == 0) throw new InvalidOperationException("Nenhum elemento aparece no enquadramento desta vista.");

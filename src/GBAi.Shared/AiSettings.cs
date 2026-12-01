@@ -107,7 +107,19 @@ public sealed class AiSettings
         model.Contains("image", StringComparison.OrdinalIgnoreCase)
         || model.Contains("imagen", StringComparison.OrdinalIgnoreCase)
         || model.Contains("dall-e", StringComparison.OrdinalIgnoreCase)
-        || model.Contains("banana", StringComparison.OrdinalIgnoreCase);
+        || model.Contains("dalle", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("banana", StringComparison.OrdinalIgnoreCase)
+        // Familias de imagem que nao trazem "image" no nome (o caso mais comum de modelo que "some" da lista).
+        || model.Contains("flux", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("stable-diffusion", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("sdxl", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("ideogram", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("recraft", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("midjourney", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("firefly", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("kolors", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("seedream", StringComparison.OrdinalIgnoreCase)
+        || model.Contains("hidream", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Escolhe o primeiro modelo adequado quando o usuario nao fixou um.</summary>
     public static string PickModel(IReadOnlyList<string> models, bool image)

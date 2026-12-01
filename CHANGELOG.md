@@ -4,6 +4,19 @@ Desde a **0.4.0** os plugins saem num instalador único (cinco desde a 0.5.0), c
 Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (prefixo "DWG" abaixo), **GB Famílias**
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
+## 0.5.6 — GB Render no dia a dia: janela própria, enquadramento da vista e edição de um objeto
+
+### Melhorado
+- **GB Render (janela)**: a janela agora é modeless e aparece na barra de tarefas, então **minimizá-la minimiza só ela** — antes ela era modal e filha do Revit, e minimizar a janela levava o Revit inteiro junto. O mesmo tratamento foi dado às janelas do **GB Cotas** e do **GB Famílias**; as janelas que dependem do fluxo modal do Revit continuam presas a ele, de propósito.
+- **GB Render (enquadramento)**: o render passou a usar **o que está na tela**. Com *Recortar vista* ligado vale o contorno do recorte; com o recorte desligado o plugin lê o retângulo de zoom da janela aberta em vez de recusar a vista com um aviso. Se a vista estiver afastada a ponto de mostrar o modelo inteiro, aparece um aviso na janela em vez de entregar a imagem sem dizer nada.
+- **GB Render (editar um objeto)**: escolher um elemento na lista destaca ele na imagem de prévia (máscara por elemento sobre o render) e o novo **Mostrar no 3D** seleciona e enquadra o elemento no Revit. O **Editar** manda para a IA a máscara só daquele objeto.
+- **GB Render (materiais)**: até 3 miniaturas de textura dos materiais do projeto entram no pedido, tiradas do asset de aparência (PNG de até 300 KB; material de cor sólida não gera miniatura) e descritas no prompt com os dados do grupo certo.
+- **GBAi (modelo de imagem)**: a lista de modelos mostra só os que geram imagem, com `(automático — o plugin escolhe)` no topo e a contagem no tooltip; adicionalmente a verificação de nome de modelo foi ampliada (imagen, dall-e, banana, flux, sdxl, ideogram, recraft, midjourney, firefly, kolors, seedream, hidream).
+- **Erros de uso da IA**: limite de uso do provedor (HTTP 429) passou a virar uma mensagem clara na janela, não uma exceção crua.
+
+### Corrigido
+- **GB Render (prompt)**: o texto do usuário deixou de ir duplicado no prompt e a chave da miniatura de material passou a ser o material do elemento (antes recebia o nome da família).
+- **GB Render (manifesto e proporção)**: cada grupo leva o elemento dominante com categoria, tipo, material, fabricante e modelo; a janela da câmera é expandida — nunca cortada — até a proporção escolhida, então a imagem não sai achatada.
 ## 0.5.5 — Revisão geral de estabilidade, UX de cadastro, múltiplos Revits e desinstalador no `.exe`
 
 ### Melhorado

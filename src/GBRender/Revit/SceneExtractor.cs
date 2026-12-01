@@ -15,6 +15,7 @@ public sealed class ExtractedScene
     public required IReadOnlyList<string> Warnings { get; init; }
     public required Dictionary<long, XYZ[]> BoundingCorners { get; init; }   // por id do elemento, os 8 cantos (para a autoverificacao)
     public string CameraSource { get; init; } = "";                          // de onde saiu a janela da camera (diagnostico)
+    public IReadOnlyDictionary<string, byte[]> Swatches { get; init; } = new Dictionary<string, byte[]>();  // miniaturas de material por chave
 }
 
 /// <summary>
@@ -26,15 +27,22 @@ public static class SceneExtractor
 {
     public const double FtToM = 0.3048;
 
+    /// <summary>Quantas miniaturas de material podem ir no pedido (as mesmas de ManifestOptions.MaxSwatches).</summary>
+    public const int MaxSwatches = 3;
+
     public const string NeedsCropMessage = "Esta vista em perspectiva está sem recorte. Assim o Revit usa um enquadramento próprio que o plugin não consegue reproduzir. Nas propriedades da vista, ligue \"Recortar vista\" e ajuste o recorte ao enquadramento desejado. Depois gere de novo.";
 
-    public static ExtractedScene Extract(Document doc, View3D view)
+    public const string NeedsCropOrthoMessage = "Esta vista 3D está sem recorte ativo e o Revit não me deu a janela da tela. Ligue \"Recortar vista\" nas propriedades da vista, arraste as alças até enquadrar o que quer renderizar e gere de novo.";
+
+    public static ExtractedScene Extract(Document doc, View3D view) => Extract(doc, view, null);
+
+    /// <summary>
+    /// <paramref name="uiView"/> e a janela aberta da vista: e dela que sai o retangulo que a pessoa esta vendo quando o recorte
+    /// esta desligado (a vista guarda o enquadramento do recorte, nao o zoom/pan da tela).
+    /// </summary>
+    public static ExtractedScene Extract(Document doc, View3D view, Autodesk.Revit.UI.UIView? uiView)
     {
         if (view.IsTemplate) throw new InvalidOperationException("Escolha uma vista 3D de verdade, não um modelo de vista.");
-        // Perspectiva sem recorte: o Revit mostra um enquadramento proprio, que a API nao informa (o recorte guardado na vista e outro).
-        // Conferido no autoteste contra o ExportImage: com o recorte ligado as imagens batem; desligado, nao.
-        if (view.IsPerspective && !view.CropBoxActive)
-            throw new InvalidOperationException(NeedsCropMessage);
         var context = new Context(doc);
         var exporter = new CustomExporter(doc, context) { ShouldStopOnError = false };
         exporter.Export(view);
@@ -46,6 +54,9 @@ public static class SceneExtractor
         var forward = ToDir(orientation.ForwardDirection);
         var up = ToDir(orientation.UpDirection);
         var warnings = new List<string>(context.Warnings);
+        // Com o recorte desligado a vista guarda um recorte antigo (ou nenhum), que nao e o que esta na tela: nesse caso quem
+        // manda e a janela aberta. Conferido no autoteste contra o ExportImage: com o recorte ligado as imagens batem.
+        var screenWindow = ScreenWindow(uiView, orientation, view.IsPerspective);
 
         Camera camera;
         string cameraSource;
@@ -59,7 +70,7 @@ public static class SceneExtractor
             // A janela da perspectiva vem do contorno do recorte em coordenadas do modelo: cada canto, visto do olho, da a tangente
             // direto. Nao depende de como o Revit guarda a CropBox (o plano do x/y nela varia entre vistas).
             var shapeWindow = CropWindow(view, orientation, perspective: true);
-            var window = shapeWindow ?? boxWindow;
+            var window = (view.CropBoxActive ? shapeWindow ?? boxWindow : null) ?? screenWindow;
             cameraSource = $"perspectiva por {(shapeWindow is not null ? "contorno do recorte" : boxWindow is not null ? "CropBox" : "padrao 60 graus")}; " +
                            $"contorno {Describe(shapeWindow)}, CropBox {Describe(boxWindow)}; " +
                            FormattableString.Invariant($"bruto: box min ({crop.Min.X:0.####}, {crop.Min.Y:0.####}, {crop.Min.Z:0.####}) max ({crop.Max.X:0.####}, {crop.Max.Y:0.####}, {crop.Max.Z:0.####}), ") +
@@ -78,10 +89,23 @@ public static class SceneExtractor
             camera = Camera.CreateOrthographicWindow(eye, forward, up, w.Item1 * FtToM, w.Item2 * FtToM, w.Item3 * FtToM, w.Item4 * FtToM);
             cameraSource = $"ortografica pelo contorno do recorte {Describe(w)}";
         }
-        else
+        else if (screenWindow is { } s)
+        {
+            // Sem recorte ativo: enquadra exatamente o que esta na tela, sem pedir nada ao usuario.
+            camera = Camera.CreateOrthographicWindow(eye, forward, up, s.Item1 * FtToM, s.Item2 * FtToM, s.Item3 * FtToM, s.Item4 * FtToM);
+            cameraSource = $"ortografica pelo que esta na tela {Describe(s)}";
+            if (CoversWholeScene(context.Corners, orientation, s))
+                warnings.Add("A vista está afastada o bastante para mostrar o modelo inteiro. Aproxime o que quer renderizar para o render pegar só essa parte.");
+        }
+        else if (view.CropBoxActive)
         {
             camera = FitOrthographic(context.Scene, eye, forward, up);
-            cameraSource = "ortografica enquadrando toda a geometria (sem recorte)";
+            cameraSource = "ortografica enquadrando toda a geometria (recorte sem contorno utilizavel)";
+            warnings.Add("Não consegui ler o contorno do recorte; enquadrei toda a geometria.");
+        }
+        else
+        {
+            throw new InvalidOperationException(NeedsCropOrthoMessage);
         }
 
         var sun = SunAzimuth(view);
@@ -96,6 +120,7 @@ public static class SceneExtractor
             Warnings = warnings,
             BoundingCorners = context.Corners,
             CameraSource = cameraSource,
+            Swatches = context.Swatches,
         };
     }
 
@@ -146,6 +171,69 @@ public static class SceneExtractor
 
     private static string Describe((double, double, double, double)? w) =>
         w is { } v ? FormattableString.Invariant($"[{v.Item1:0.###}, {v.Item2:0.###}] x [{v.Item3:0.###}, {v.Item4:0.###}] (proporcao {(v.Item2 - v.Item1) / (v.Item4 - v.Item3):0.###})") : "indisponivel";
+
+    /// <summary>
+    /// A janela que a pessoa esta vendo: os cantos do retangulo de zoom da vista aberta, projetados no plano da camera. Em
+    /// ortografica sai em pes (como a CropBox); em perspectiva, nas tangentes de <see cref="CropWindow"/>. Null quando a vista
+    /// nao esta aberta na tela ou o Revit nao informa os cantos.
+    /// </summary>
+    private static (double, double, double, double)? ScreenWindow(Autodesk.Revit.UI.UIView? uiView, ViewOrientation3D orientation, bool perspective)
+    {
+        if (uiView is null) return null;
+        IList<XYZ> corners;
+        try { corners = uiView.GetZoomCorners(); }
+        catch (Exception) { return null; }
+        if (corners is null || corners.Count < 2) return null;
+        var eye = orientation.EyePosition;
+        var forward = orientation.ForwardDirection.Normalize();
+        var up = orientation.UpDirection.Normalize();
+        var right = forward.CrossProduct(up).Normalize();
+        double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+        foreach (var corner in corners.Take(2))
+        {
+            var v = corner - eye;
+            double x = v.DotProduct(right), y = v.DotProduct(up);
+            if (perspective)
+            {
+                var depth = v.DotProduct(forward);
+                if (depth <= 1e-6) return null;
+                x /= depth; y /= depth;
+            }
+            minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+            minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+        }
+        return maxX - minX > 1e-4 && maxY - minY > 1e-4 ? (minX, maxX, minY, maxY) : null;
+    }
+
+    /// <summary>
+    /// Diz se a janela lida cobre praticamente toda a geometria da vista: e o caso em que o render sai "o modelo inteiro" e a
+    /// pessoa precisa saber disso em vez de descobrir na imagem.
+    /// </summary>
+    private static bool CoversWholeScene(Dictionary<long, XYZ[]> corners, ViewOrientation3D orientation, (double, double, double, double) window)
+    {
+        var eye = orientation.EyePosition;
+        var forward = orientation.ForwardDirection.Normalize();
+        var up = orientation.UpDirection.Normalize();
+        var right = forward.CrossProduct(up).Normalize();
+        double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+        var any = false;
+        foreach (var box in corners.Values)
+            foreach (var p in box)
+            {
+                var v = p - eye;
+                var x = v.DotProduct(right);
+                var y = v.DotProduct(up);
+                any = true;
+                minX = Math.Min(minX, x); maxX = Math.Max(maxX, x);
+                minY = Math.Min(minY, y); maxY = Math.Max(maxY, y);
+            }
+        if (!any) return false;
+        var (minWinX, maxWinX, minWinY, maxWinY) = window;
+        var marginX = (maxWinX - minWinX) * 0.06;
+        var marginY = (maxWinY - minWinY) * 0.06;
+        return minWinX <= minX + marginX && maxWinX >= maxX - marginX
+            && minWinY <= minY + marginY && maxWinY >= maxY - marginY;
+    }
 
     private static RenderVec ToVec(XYZ p) => new(p.X * FtToM, p.Y * FtToM, p.Z * FtToM);
 
@@ -212,6 +300,7 @@ public static class SceneExtractor
             public int Index { get; set; } = -1;
             public bool Skip { get; } = skip;
             public string? Material { get; set; }
+            public ElementId MaterialId { get; set; } = ElementId.InvalidElementId;
         }
 
         private readonly Stack<Transform> _transforms = new([Transform.Identity]);
@@ -291,7 +380,10 @@ public static class SceneExtractor
         {
             _transparent = node.Transparency > 0.5;
             if (!_transparent && CurrentElement is { Material: null } current && node.MaterialId != ElementId.InvalidElementId)
+            {
                 current.Material = Doc.GetElement(node.MaterialId)?.Name;
+                current.MaterialId = node.MaterialId;
+            }
         }
 
         public void OnPolymesh(PolymeshTopology node)
@@ -303,7 +395,7 @@ public static class SceneExtractor
                 SkippedTransparent += node.NumberOfFacets;
                 return;
             }
-            if (current.Index < 0) current.Index = Register(current.Id, current.Material);
+            if (current.Index < 0) current.Index = Register(current.Id, current.Material, current.MaterialId);
             if (current.Index < 0) return;
             var points = node.GetPoints();
             var xf = _transforms.Peek();
@@ -324,7 +416,7 @@ public static class SceneExtractor
             }
         }
 
-        private int Register(ElementId id, string? material)
+        private int Register(ElementId id, string? material, ElementId materialId)
         {
             var doc = Doc;
             var offset = _offsets.Peek();
@@ -340,13 +432,83 @@ public static class SceneExtractor
             var role = category is not null && Environment.Contains((BuiltInCategory)category.Id.Value) ? SceneRole.Environment : SceneRole.Model;
             var info = new SceneElement(id.Value + offset, category?.Name ?? "Sem categoria", familyType,
                 Text(typeElement, BuiltInParameter.ALL_MODEL_MANUFACTURER), Text(typeElement, BuiltInParameter.ALL_MODEL_MODEL), material, role,
-                (element as FamilyInstance)?.Symbol?.FamilyName);
+                SwatchKeyFor(materialId));
             var index = Scene.AddElement(info);
             _indexes[key] = index;
             var bb = element.get_BoundingBox(null);
             if (bb is not null && doc == host && bb.Transform.IsIdentity)
                 Corners[info.Id] = [bb.Min, bb.Max];
             return index;
+        }
+
+        public Dictionary<string, byte[]> Swatches { get; } = [];
+
+        private string? SwatchKeyFor(ElementId materialId)
+        {
+            if (materialId == ElementId.InvalidElementId) return null;
+            var key = "mat_" + materialId.Value;
+            if (Swatches.ContainsKey(key)) return key;
+            if (Swatches.Count >= SceneExtractor.MaxSwatches) return null;
+            var png = TexturePng(materialId);
+            if (png is null) return null;
+            Swatches[key] = png;
+            return key;
+        }
+
+        /// <summary>
+        /// Miniatura do material: o PNG que a aparencia do material aponta. So PNG de ate 300 KB entra, porque cada
+        /// miniatura viaja junto com o pedido e o limite de tamanho do request e curto.
+        /// </summary>
+        private byte[]? TexturePng(ElementId materialId)
+        {
+            try
+            {
+                if (Doc.GetElement(materialId) is not Material material) return null;
+                if (Doc.GetElement(material.AppearanceAssetId) is not AppearanceAssetElement appearance) return null;
+                var path = FindBitmap(appearance.GetRenderingAsset());
+                if (path is null || !path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return null;
+                var info = new FileInfo(path);
+                if (!info.Exists || info.Length is <= 0 or > 300_000) return null;
+                return File.ReadAllBytes(path);
+            }
+            catch (Exception)
+            {
+                // Aparencia exotica (biblioteca do Autodesk, bitmap interno): seguir sem miniatura e melhor que falhar o render.
+                return null;
+            }
+        }
+
+        private static string? FindBitmap(Autodesk.Revit.DB.Visual.Asset? asset)
+        {
+            try
+            {
+                if (asset is null) return null;
+                for (var i = 0; i < asset.Size; i++)
+                    if (FindBitmapProperty(asset[i]) is { } hit) return hit;
+            }
+            catch (Exception)
+            {
+            }
+            return null;
+        }
+
+        private static string? FindBitmapProperty(Autodesk.Revit.DB.Visual.AssetProperty property)
+        {
+            if (property is Autodesk.Revit.DB.Visual.AssetPropertyString text)
+            {
+                // No asset de aparencia o caminho da textura fica em "unifiedbitmap_Bitmap" (as vezes com variantes no nome).
+                return !string.IsNullOrWhiteSpace(text.Value)
+                       && text.Name.Contains("bitmap", StringComparison.OrdinalIgnoreCase)
+                       && (text.Value.Contains('/') || text.Value.Contains('\\'))
+                    ? text.Value
+                    : null;
+            }
+            if (property.Type == Autodesk.Revit.DB.Visual.AssetPropertyType.Asset)
+                return FindBitmap(property.GetSingleConnectedAsset());
+            if (property is Autodesk.Revit.DB.Visual.AssetPropertyList list)
+                foreach (var child in list.GetValue())
+                    if (child is not null && FindBitmapProperty(child) is { } hit) return hit;
+            return null;
         }
 
         private static string? Text(Element? element, BuiltInParameter parameter)

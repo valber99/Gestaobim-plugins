@@ -54,7 +54,8 @@ public static class ServerFlows
         var window = new Window
         {
             Title = title, Content = panel, Width = 460, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize,
-            ShowInTaskbar = false, WindowStartupLocation = owner is { IsVisible: true } ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+            // Barra de tarefas propria: minimizar o progresso nao minimiza o Revit junto.
+            ShowInTaskbar = true, WindowStartupLocation = owner is { IsVisible: true } ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
             FontFamily = new System.Windows.Media.FontFamily("Segoe UI"), FontSize = 13,
         };
         // So uma janela visivel pode ser dona (o WPF recusa uma que nunca foi exibida); senao, a janela do Revit.

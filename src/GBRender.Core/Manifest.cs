@@ -77,16 +77,23 @@ public static class ManifestBuilder
                 ["mask_color"] = group.Key.Hex,
                 ["category"] = first.Category,
             };
-            if (perCategory) obj["element_ids"] = new JsonArray(members.Select(e => (JsonNode?)raster.Elements[e].Id).ToArray());
-            if (!perCategory)
+            // Um grupo por categoria pode juntar tipos diferentes: o elemento de maior area e o que melhor descreve o que a IA
+            // vai pintar. Antes o grupo ia sem tipo nem material, e o modelo ficava sem saber o que havia ali.
+            var dominantIndex = perCategory
+                ? members.OrderByDescending(e => coverage[e]).ThenBy(e => raster.Elements[e].Id).First()
+                : members[0];
+            var dominant = raster.Elements[dominantIndex];
+            if (perCategory)
             {
-                obj["family_type"] = first.FamilyType;
-                if (!options.StripManufacturers)
-                {
-                    if (!string.IsNullOrWhiteSpace(first.Manufacturer)) obj["manufacturer"] = first.Manufacturer;
-                    if (!string.IsNullOrWhiteSpace(first.Model)) obj["model"] = first.Model;
-                }
-                if (!string.IsNullOrWhiteSpace(first.Material)) obj["material"] = first.Material;
+                obj["element_ids"] = new JsonArray(members.Select(e => (JsonNode?)raster.Elements[e].Id).ToArray());
+                obj["element_count"] = members.Count;
+            }
+            obj["family_type"] = dominant.FamilyType;
+            if (!string.IsNullOrWhiteSpace(dominant.Material)) obj["material"] = dominant.Material;
+            if (!options.StripManufacturers)
+            {
+                if (!string.IsNullOrWhiteSpace(dominant.Manufacturer)) obj["manufacturer"] = dominant.Manufacturer;
+                if (!string.IsNullOrWhiteSpace(dominant.Model)) obj["model"] = dominant.Model;
             }
 
             int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
@@ -103,7 +110,7 @@ public static class ManifestBuilder
             obj["screen_bbox_uv"] = new JsonArray(Round(minX / (double)raster.Width), Round(minY / (double)raster.Height),
                 Round((maxX + 1) / (double)raster.Width), Round((maxY + 1) / (double)raster.Height));
             obj["coverage"] = Round(pixels / total);
-            if (!perCategory && swatchIndex.TryGetValue(members[0], out var imageIndex)) obj["reference_image_index"] = imageIndex;
+            if (swatchIndex.TryGetValue(dominantIndex, out var imageIndex)) obj["reference_image_index"] = imageIndex;
             objects.Add(obj);
         }
 

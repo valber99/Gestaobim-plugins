@@ -55,9 +55,10 @@ Limitações:
 
 ### GB Render (painel IA → Render com IA)
 
-1. Abra uma **vista 3D**, perspectiva (câmera) ou isométrica. Numa perspectiva, **ligue "Recortar vista"** nas
-   propriedades e ajuste o recorte. Sem recorte, o Revit usa um enquadramento próprio que a API não informa, e o
-   plugin recusa a vista com esse aviso.
+1. Abra uma **vista 3D**, perspectiva (câmera) ou isométrica, e enquadre nela o que quer renderizar (zoom e pan).
+   O plugin usa **o que está na tela**: com "Recortar vista" ligado vale o contorno do recorte; com o recorte desligado
+   vale o retângulo visível da janela aberta. Se a vista estiver afastada a ponto de mostrar o modelo inteiro, a janela
+   do render avisa antes de gerar.
 2. Escolha a qualidade: Rascunho 1K, Padrão 2K ou Alta 4K. Escreva o pedido, escolha o fundo (céu e entorno) e a
    pasta de saída.
 3. **Gerar camadas (sem IA)**: grava `clay.png`, `color_id.png` (uma cor por objeto), `depth.png` (profundidade em
@@ -65,9 +66,10 @@ Limitações:
    material, posição na tela) e o `render_bundle.zip` com tudo conferido.
 4. **Gerar render com IA**: envia as camadas e o manifesto ao modelo de imagem. O render (`render_<data>.png`) e o relatório
    `<imagem>.report.json` (modelo, hashes, sem chave nem senha) ficam na pasta.
-5. **Editar um objeto do render**: após o primeiro render, escolha o objeto na lista (ComboBox) da janela e descreva a mudança (por exemplo, "trocar o couro por
-   tecido azul"). Vai junto a máscara só desse objeto. O plugin confere se a imagem mudou fora da máscara e avisa
-   se mudou.
+5. **Editar um objeto do render**: após o primeiro render, escolha o objeto na lista (ComboBox) da janela — ele fica
+   destacado na prévia — e descreva a mudança (por exemplo, "trocar o couro por tecido azul"). **Mostrar no 3D**
+   seleciona e enquadra o elemento no Revit para você conferir. Vai junto a máscara só desse objeto. O plugin confere
+   se a imagem mudou fora da máscara e avisa se mudou.
 
 O que vai para fora: as imagens das camadas e o manifesto. Marque **Não enviar fabricante e modelo das famílias**
 para tirar esses campos do manifesto. Nada é enviado sem você clicar em gerar ou editar.

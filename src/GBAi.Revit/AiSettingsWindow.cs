@@ -17,6 +17,9 @@ public static class AiSettingsWindow
 {
     private const string Title = "Gestão BIM — Configurar IA";
 
+    /// <summary>Valor em branco mostrado no combo: o plugin escolhe o melhor modelo de imagem disponivel.</summary>
+    private const string AutoImageModel = "(automático — o plugin escolhe)";
+
     public const string OAuthRisk =
         "Conectar uma ASSINATURA (Claude, ChatGPT, Antigravity) usa o login dela fora do aplicativo oficial. Os termos dessas assinaturas, em geral, " +
         "limitam o uso aos produtos do próprio fornecedor, e a conta pode ser bloqueada. Quem prefere não arriscar pode usar uma chave de API.\n\n" +
@@ -82,9 +85,14 @@ public static class AiSettingsWindow
         void UpdateImageWarning()
         {
             var chosen = imageBox.Text.Trim();
-            if (chosen.Length > 0 && !AiUi.LooksLikeImageModel(chosen))
+            if (chosen.Length == 0 || chosen == AutoImageModel)
             {
-                imageModelWarn.Text = $"Atenção: \"{chosen}\" parece ser um modelo de texto, não de imagem. Deixe em branco (automático) ou escolha um modelo com \"image\" no nome.";
+                imageModelWarn.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (!AiUi.LooksLikeImageModel(chosen))
+            {
+                imageModelWarn.Text = $"Atenção: \"{chosen}\" não gera imagem. Deixe em \"{AutoImageModel}\" ou escolha um dos modelos listados.";
                 imageModelWarn.Visibility = Visibility.Visible;
             }
             else
@@ -112,11 +120,26 @@ public static class AiSettingsWindow
             var prevImg = imageBox.Text;
             planBox.Items.Clear();
             imageBox.Items.Clear();
-            var orderedImg = models.OrderByDescending(AiUi.LooksLikeImageModel).ThenBy(m => m, StringComparer.OrdinalIgnoreCase).ToList();
-            foreach (var m in models) planBox.Items.Add(m);
-            foreach (var m in orderedImg) imageBox.Items.Add(m);
+            foreach (var m in models.OrderBy(m => m, StringComparer.OrdinalIgnoreCase)) planBox.Items.Add(m);
+
+            // A lista de imagem mostra SO modelo que gera imagem: antes era a lista completa e escolher um modelo
+            // de texto fazia o render falhar depois do trabalho de extrair a cena.
+            var imageModels = models.Where(AiUi.LooksLikeImageModel)
+                                    .OrderByDescending(m => m.Contains("pro", StringComparison.OrdinalIgnoreCase))
+                                    .ThenBy(m => m, StringComparer.OrdinalIgnoreCase)
+                                    .ToList();
+            imageBox.Items.Add(AutoImageModel);
+            foreach (var m in imageModels) imageBox.Items.Add(m);
+
             planBox.Text = prevPlan;
-            imageBox.Text = prevImg;
+            var keepPrevious = prevImg.Length > 0
+                               && (prevImg == AutoImageModel
+                                   || imageModels.Contains(prevImg, StringComparer.OrdinalIgnoreCase)
+                                   || AiUi.LooksLikeImageModel(prevImg));
+            imageBox.Text = keepPrevious ? prevImg : AutoImageModel;
+            imageBox.ToolTip = imageModels.Count == 0
+                ? "Nenhum modelo de imagem apareceu no gateway. Conecte uma conta com acesso a geração de imagem ou informe uma chave com esse acesso."
+                : $"{imageModels.Count} modelo(s) de imagem disponível(is): {string.Join(", ", imageModels.Take(6))}{(imageModels.Count > 6 ? "…" : "")}";
             UpdateImageWarning();
         }
 
@@ -285,7 +308,7 @@ public static class AiSettingsWindow
             MinWidth = 580,
             MinHeight = 560,
             ResizeMode = ResizeMode.CanResizeWithGrip,
-            ShowInTaskbar = false,
+            ShowInTaskbar = true,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
             FontFamily = new FontFamily("Segoe UI"),
             FontSize = 13,
@@ -361,7 +384,8 @@ public static class AiSettingsWindow
             {
                 var changedKeys = ApplyKeys(settings, keyBoxes, keyBadges);
                 settings.PlanModel = planBox.Text.Trim();
-                settings.ImageModel = imageBox.Text.Trim();
+                var imageChoice = imageBox.Text.Trim();
+                settings.ImageModel = imageChoice == AutoImageModel ? "" : imageChoice;
                 settings.StripManufacturers = strip.IsChecked == true;
                 settings.PrivacyAcknowledged = true;
                 settings.Save();

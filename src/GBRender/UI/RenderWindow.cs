@@ -19,10 +19,26 @@ public static class RenderWindow
 {
     public const string Title = "GB Render";
 
-    public static void Show(ExtractedScene scene, string projectName)
+    /// <summary>Ids de elementos de vinculo chegam deslocados em 10^10 e nao existem no documento hospedeiro.</summary>
+    private const long LinkOffset = 10_000_000_000L;
+
+    private static Window? _open;
+    private static string _openKey = "";
+
+    public static void Show(ExtractedScene scene, string projectName, Autodesk.Revit.UI.UIDocument uiDoc)
     {
+        // Instancia unica: clicar de novo no botao nao abre uma segunda janela.
+        var key = projectName + "|" + scene.ViewName;
+        if (_open is { IsLoaded: true })
+        {
+            // Mesma vista: so traz para a frente. Outra vista ou projeto: fecha e abre de novo.
+            if (_openKey == key) { _open.Activate(); return; }
+            try { _open.Close(); } catch { }
+        }
+
         var settings = AiSettings.Load();
-        using var windowCts = new CancellationTokenSource();
+        // Nao e "using": a janela agora e modeless e o CTS vive ate ela fechar (o Closed descarta).
+        var windowCts = new CancellationTokenSource();
         var closed = false;
 
         // ---- Coluna esquerda: controles em cards
@@ -50,11 +66,12 @@ public static class RenderWindow
         quality.Items.Add("Alta (4K)");
         var ratioText = new TextBlock
         {
-            Text = $"Proporção: {RenderJob.SupportedAspectRatio(scene.Camera.Aspect)}",
+            Text = $"Proporção {RenderJob.SupportedAspectRatio(scene.Camera.Aspect)}",
             Foreground = AiUi.MutedFg,
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Right,
+            ToolTip = $"Enquadramento lido da vista, ajustado à proporção que o modelo de imagem aceita ({scene.Scene.TriangleCount:N0} triângulos de {scene.Scene.Elements.Count:N0} elementos).",
         };
         DockPanel.SetDock(qualLbl, Dock.Left);
         DockPanel.SetDock(quality, Dock.Left);
@@ -97,6 +114,8 @@ public static class RenderWindow
             Padding = new Thickness(6, 4, 6, 4),
             BorderBrush = AiUi.SecondaryBorder,
         };
+        folder.ToolTip = folder.Text;
+        folder.TextChanged += (_, _) => folder.ToolTip = folder.Text;
         var browse = AiUi.SecondaryButton("Procurar…");
         browse.Margin = new Thickness(6, 0, 0, 0);
         var folderRow = new DockPanel();
@@ -107,7 +126,8 @@ public static class RenderWindow
 
         var renderButton = AiUi.PrimaryButton("Gerar render com IA", isDefault: true);
         renderButton.Margin = new Thickness(0, 0, 8, 0);
-        var layersButton = AiUi.SecondaryButton("Gerar camadas (sem IA)");
+        var layersButton = AiUi.SecondaryButton("Só as camadas (sem IA)");
+        layersButton.ToolTip = "Grava clay, color-ID, profundidade, fundo e o manifesto BIM na pasta, sem chamar a IA. Serve para conferir o enquadramento e para retocar em outro programa.";
         layersButton.Margin = new Thickness(0, 0, 8, 0);
         var configButton = AiUi.SecondaryButton("Configurar IA…");
         var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
@@ -130,13 +150,30 @@ public static class RenderWindow
             BorderBrush = AiUi.SecondaryBorder,
             IsEnabled = false,
             Margin = new Thickness(0, 6, 0, 0),
-            ToolTip = "Ex.: trocar o revestimento por madeira ripada clara",
+            Text = "Ex.: trocar o revestimento por madeira ripada clara",
+            Foreground = AiUi.MutedFg,
+            ToolTip = "Descreva só o que muda nesse objeto: o resto da imagem fica protegido pela máscara.",
         };
+        var placeholderOn = true;
+        instruction.GotFocus += (_, _) =>
+        {
+            if (!placeholderOn) return;
+            placeholderOn = false;
+            instruction.Text = "";
+            instruction.Foreground = AiUi.TitleFg;
+        };
+        string InstructionText() => placeholderOn ? "" : instruction.Text.Trim();
         var editButton = AiUi.SecondaryButton("Editar objeto selecionado");
         editButton.IsEnabled = false;
         editButton.HorizontalAlignment = HorizontalAlignment.Left;
         editButton.Margin = new Thickness(0, 8, 0, 0);
         editPanel.Children.Add(objects);
+        var showButton = AiUi.SecondaryButton("Mostrar no 3D");
+        showButton.IsEnabled = false;
+        showButton.Margin = new Thickness(0, 6, 0, 0);
+        showButton.HorizontalAlignment = HorizontalAlignment.Left;
+        showButton.ToolTip = "Seleciona e enquadra estes elementos na vista 3D do Revit, sem sair do GB Render.";
+        editPanel.Children.Add(showButton);
         editPanel.Children.Add(instruction);
         editPanel.Children.Add(editButton);
         editPanel.Children.Add(AiUi.Note("Disponível após o primeiro render. Só a região do objeto (máscara Color-ID) pode mudar; o plugin confere isso."));
@@ -179,8 +216,9 @@ public static class RenderWindow
 
         // Grid 2 colunas
         var bodyGrid = new Grid();
-        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star), MinWidth = 430 });
-        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 300 });
+        // A esquerda tem largura fixa: a previa fica com todo o espaco que sobra, em vez de sobrar area vazia.
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(478), MinWidth = 440 });
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 320 });
         var leftScroll = new ScrollViewer { Content = leftStack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         Grid.SetColumn(leftScroll, 0);
         Grid.SetColumn(rightCard, 1);
@@ -188,20 +226,26 @@ public static class RenderWindow
         bodyGrid.Children.Add(rightCard);
 
         // Rodape
-        var close = AiUi.SecondaryButton("Fechar", isCancel: true);
+        var cancelButton = AiUi.SecondaryButton("Cancelar");
+        cancelButton.Width = 100;
+        cancelButton.IsEnabled = false;
+        cancelButton.Margin = new Thickness(0, 0, 8, 0);
+        cancelButton.ToolTip = "Interrompe o render em andamento e mantem a janela aberta.";
+        var close = AiUi.SecondaryButton("Fechar");
         close.Width = 96;
-        close.HorizontalAlignment = HorizontalAlignment.Right;
+        var footerButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        footerButtons.Children.Add(cancelButton);
+        footerButtons.Children.Add(close);
         var footer = new Border
         {
             Background = Brushes.White,
             BorderBrush = AiUi.CardBorder,
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(16, 10, 16, 10),
-            Child = close,
+            Child = footerButtons,
         };
 
-        var subtitle = $"Vista: {scene.ViewName}  ·  {scene.Scene.TriangleCount:N0} triângulos de {scene.Scene.Elements.Count:N0} elementos" +
-                       (scene.SkippedTransparent > 0 ? $"  ·  {scene.SkippedTransparent:N0} triângulos de vidro transparentes" : "");
+        var subtitle = $"{projectName}  ·  vista {scene.ViewName}  ·  {scene.Scene.Elements.Count:N0} elementos";
         var header = AiUi.Header("GB Render — Render com IA", subtitle);
 
         var mainDock = new DockPanel { Background = AiUi.WindowBg };
@@ -213,14 +257,16 @@ public static class RenderWindow
 
         var window = new Window
         {
-            Title = "GB Render — Render com IA",
+            Title = $"GB Render — {projectName}",
             Content = mainDock,
-            Width = 980,
-            Height = 760,
-            MinWidth = 780,
+            Width = 1180,
+            Height = 800,
+            MinWidth = 900,
             MinHeight = 580,
             ResizeMode = ResizeMode.CanResizeWithGrip,
-            ShowInTaskbar = false,
+            // Com botao proprio na barra de tarefas, minimizar minimiza SO esta janela. Sem isso, o Windows trata o minimizar
+            // como sendo do grupo da barra de tarefas do dono (o Revit) e minimiza o Revit inteiro.
+            ShowInTaskbar = true,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
             FontFamily = new FontFamily("Segoe UI"),
             FontSize = 13,
@@ -232,6 +278,13 @@ public static class RenderWindow
         {
             closed = true;
             try { windowCts.Cancel(); } catch { }
+        };
+        window.Closed += (_, _) =>
+        {
+            closed = true;
+            try { windowCts.Cancel(); } catch { }
+            try { windowCts.Dispose(); } catch { }
+            if (ReferenceEquals(_open, window)) _open = null;
         };
 
         browse.Click += (_, _) =>
@@ -250,7 +303,25 @@ public static class RenderWindow
         GeneratedRender? lastRender = null;
         string? lastModel = null;
         string? previewPath = null;
+        byte[]? previewBytes = null;
         var busy = false;
+
+        CancellationTokenSource? runCts = null;
+        var userCancelled = false;
+
+        CancellationToken StartRun()
+        {
+            try { runCts?.Dispose(); } catch { }
+            runCts = CancellationTokenSource.CreateLinkedTokenSource(windowCts.Token);
+            userCancelled = false;
+            return runCts.Token;
+        }
+
+        void EndRun()
+        {
+            try { runCts?.Dispose(); } catch { }
+            runCts = null;
+        }
 
         RenderQuality SelectedQuality() => quality.SelectedIndex switch { 0 => RenderQuality.OneK, 2 => RenderQuality.FourK, _ => RenderQuality.TwoK };
 
@@ -260,16 +331,18 @@ public static class RenderWindow
             TargetEnvironment = environment.Text.Trim(),
             BackgroundMode = replaceBackground.IsChecked == true ? "replace_exterior_only" : "keep_background",
             StripManufacturers = strip.IsChecked == true,
+            Swatches = scene.Swatches,
         };
 
         void SetBusy(bool value)
         {
             busy = value;
             layersButton.IsEnabled = renderButton.IsEnabled = configButton.IsEnabled = !value;
+            cancelButton.IsEnabled = value;
             editButton.IsEnabled = !value && lastRender is not null && objects.Items.Count > 0;
         }
 
-        void ShowPreviewBytes(byte[] bytes, string? filePath)
+        void ShowRaw(byte[] bytes)
         {
             try
             {
@@ -282,49 +355,184 @@ public static class RenderWindow
                 bmp.Freeze();
                 previewImage.Source = bmp;
                 previewPlaceholder.Visibility = Visibility.Collapsed;
-                previewPath = filePath;
-                openImage.IsEnabled = !string.IsNullOrEmpty(filePath) && File.Exists(filePath);
             }
             catch { }
         }
 
-        async Task<RenderPasses> EnsurePasses()
+        void ShowPreviewBytes(byte[] bytes, string? filePath)
+        {
+            previewBytes = bytes;
+            previewPath = filePath;
+            openImage.IsEnabled = !string.IsNullOrEmpty(filePath) && File.Exists(filePath);
+            ShowRaw(bytes);
+            ApplyHighlight();
+        }
+
+        List<long> SelectedIds(JsonObject obj) =>
+            obj["element_ids"] is JsonArray many
+                ? many.Select(n => n!.GetValue<long>()).ToList()
+                : [long.Parse(obj["id"]!.ToString().Replace("elem_", ""))];
+
+        /// <summary>Pinta na previa a regiao do objeto escolhido, com a mesma mascara que a IA vai receber na edicao.</summary>
+        void ApplyHighlight()
+        {
+            if (passes is null || previewBytes is null || closed) return;
+            if (objects.SelectedItem is not ComboBoxItem { Tag: JsonObject obj }) { ShowRaw(previewBytes); return; }
+            try
+            {
+                var wanted = SelectedIds(obj).ToHashSet();
+                var indexes = new List<int>();
+                for (var i = 0; i < passes.Raster.Elements.Count; i++)
+                    if (wanted.Contains(passes.Raster.Elements[i].Id)) indexes.Add(i);
+                if (indexes.Count == 0) { ShowRaw(previewBytes); return; }
+                var render = WpfDecoder.Decode(previewBytes);
+                if (render is null) { ShowRaw(previewBytes); return; }
+                var mask = Layers.ObjectMask(passes.Raster, indexes);
+                ShowRaw(Png.Encode(Overlay.Highlight(render, mask, 47, 111, 237)));
+            }
+            catch (Exception)
+            {
+                // Destaque e enfeite: se falhar, a imagem original continua valendo.
+                ShowRaw(previewBytes);
+            }
+        }
+
+        void PostStatus(string message, StatusKind kind)
+        {
+            try
+            {
+                window.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, message, kind);
+                }));
+            }
+            catch { }
+        }
+
+        /// <summary>Seleciona e enquadra no Revit 3D os elementos do objeto escolhido.</summary>
+        void ShowInRevit(List<long> ids, string description)
+        {
+            // Elemento de vinculo vem com deslocamento de 10^10: nao existe como id no documento hospedeiro.
+            var host = ids.Where(id => id < LinkOffset).Distinct().ToList();
+            if (host.Count == 0)
+            {
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"\"{description}\" vem de um modelo vinculado; o Revit nao deixa selecionar esse elemento no projeto.", StatusKind.Warn);
+                return;
+            }
+            try
+            {
+                RevitDispatcher.Post(app =>
+                {
+                    var live = app.ActiveUIDocument;
+                    if (live is null) { PostStatus("Abra o projeto para mostrar o objeto no Revit.", StatusKind.Warn); return; }
+                    var elements = new List<Autodesk.Revit.DB.ElementId>();
+                    foreach (var id in host)
+                    {
+                        var elementId = new Autodesk.Revit.DB.ElementId(id);
+                        if (live.Document.GetElement(elementId) is not null) elements.Add(elementId);
+                    }
+                    if (elements.Count == 0)
+                    {
+                        PostStatus($"\"{description}\" nao existe mais no projeto (foi apagado ou a vista mudou).", StatusKind.Warn);
+                        return;
+                    }
+                    live.Selection.SetElementIds(elements);
+                    live.ShowElements(elements);
+                    PostStatus($"Selecionado no 3D: {description}.", StatusKind.Info);
+                });
+            }
+            catch (Exception error)
+            {
+                AiUi.SetStatus(statusBox, statusText, statusBar, "Nao consegui mostrar no Revit: " + error.Message, StatusKind.Error);
+            }
+        }
+
+        void ShowSelectedInRevit()
+        {
+            if (objects.SelectedItem is not ComboBoxItem { Tag: JsonObject obj }) return;
+            ShowInRevit(SelectedIds(obj), obj["family_type"]?.ToString() ?? obj["category"]?.ToString() ?? "objeto");
+        }
+
+        static string Digest(string? text)
+        {
+            var clean = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            return clean.Length <= 280 ? clean : clean[..280] + "...";
+        }
+
+        /// <summary>Traduz o erro cru do gateway (ex.: 429 com o JSON do provedor) em uma frase util.</summary>
+        static string Friendly(Exception error)
+        {
+            var text = error.Message ?? "";
+            if (text.Contains("429") || text.Contains("quota", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("cooling down", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("RESOURCE_EXHAUSTED", StringComparison.OrdinalIgnoreCase))
+                return "O provedor recusou por limite de uso (cota esgotada para este modelo). Escolha outro modelo em \"Configurar IA…\" ou tente de novo quando a cota voltar."
+                     + Environment.NewLine + Environment.NewLine + "Detalhe do provedor: " + Digest(text);
+            if (text.Contains("401") || text.Contains("403") || text.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
+                return "O gateway recusou a chave de acesso. Abra \"Configurar IA…\" e reconecte a conta ou a chave." + Environment.NewLine + Environment.NewLine + "Detalhe: " + Digest(text);
+            return Digest(text);
+        }
+
+        async Task<RenderPasses> EnsurePasses(CancellationToken token)
         {
             var q = SelectedQuality();
             var options = Options();
             AiUi.SetStatus(statusBox, statusText, statusBar, "Calculando camadas alinhadas (clay, color-ID, profundidade e fundo)…", StatusKind.Info, busy: true);
-            var built = await Task.Run(() => RenderJob.BuildPasses(scene.Scene, scene.Camera, q, scene.Meta, options), windowCts.Token);
+            var built = await Task.Run(() => RenderJob.BuildPasses(scene.Scene, scene.Camera, q, scene.Meta, options), token);
             passes = built;
             passesQuality = q;
+
+            // Refaz a lista sem perder a escolha do usuario (antes voltava sempre para o primeiro item).
+            var previous = (objects.SelectedItem as ComboBoxItem)?.Tag is JsonObject prev ? prev["id"]?.ToString() : null;
             objects.Items.Clear();
             foreach (var o in built.Manifest.Manifest["scene_objects"]!.AsArray().OfType<JsonObject>().OrderByDescending(o => o["coverage"]!.GetValue<double>()))
                 objects.Items.Add(new ComboBoxItem { Content = $"{o["family_type"] ?? o["category"]}  ({o["coverage"]!.GetValue<double>():P1} da imagem)", Tag = o });
-            if (objects.Items.Count > 0) objects.SelectedIndex = 0;
+            if (previous is not null)
+                foreach (var item in objects.Items.OfType<ComboBoxItem>())
+                    if (item.Tag is JsonObject candidate && candidate["id"]?.ToString() == previous) { objects.SelectedItem = item; break; }
+            if (objects.SelectedIndex < 0 && objects.Items.Count > 0) objects.SelectedIndex = 0;
             return built;
         }
+
+        objects.SelectionChanged += (_, _) => { ApplyHighlight(); showButton.IsEnabled = !busy && objects.Items.Count > 0; };
+        showButton.Click += (_, _) => ShowSelectedInRevit();
+
+        cancelButton.Click += (_, _) =>
+        {
+            userCancelled = true;
+            try { runCts?.Cancel(); } catch { }
+            AiUi.SetStatus(statusBox, statusText, statusBar, "Cancelando…", StatusKind.Warn, busy: true);
+        };
+
+        close.Click += (_, _) => window.Close();
 
         layersButton.Click += async (_, _) =>
         {
             if (busy || closed) return;
             SetBusy(true);
+            var token = StartRun();
             try
             {
-                var built = await EnsurePasses();
+                var built = await EnsurePasses(token);
                 var outDir = folder.Text.Trim();
-                var zip = await Task.Run(() => RenderJob.WritePasses(built, outDir), windowCts.Token);
+                var zip = await Task.Run(() => RenderJob.WritePasses(built, outDir), token);
                 if (closed) return;
                 ShowPreviewBytes(Png.Encode(built.Layers.Clay), Path.Combine(outDir, RenderBundle.ClayName));
                 AiUi.SetStatus(statusBox, statusText, statusBar,
                     $"Camadas gravadas e conferidas ({built.Width}×{built.Height}, {built.Manifest.ObjectCount} objetos). Pacote: {zip}",
                     StatusKind.Ok);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException)
+            {
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, userCancelled ? "Cancelado." : "A vista demorou demais para ser processada.", StatusKind.Warn);
+            }
             catch (Exception error)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, error.Message, StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, Friendly(error), StatusKind.Error);
             }
             finally
             {
+                EndRun();
                 if (!closed) SetBusy(false);
             }
         };
@@ -339,35 +547,38 @@ public static class RenderWindow
                 settings.Save();
             }
             SetBusy(true);
+            var token = StartRun();
             try
             {
-                var built = await EnsurePasses();
+                var built = await EnsurePasses(token);
                 if (closed) return;
                 ShowPreviewBytes(Png.Encode(built.Layers.Clay), null);
                 AiUi.SetStatus(statusBox, statusText, statusBar, "Conectando ao gateway de IA…", StatusKind.Info, busy: true);
-                using var connection = await AiService.ConnectAsync(windowCts.Token);
+                using var connection = await AiService.ConnectAsync(token);
                 if (closed) return;
                 var model = connection.ImageModel;
                 if (model.Length == 0) throw new AiException("Nenhum modelo de imagem disponível. Clique em \"Configurar IA…\" e conecte uma conta ou chave de API.");
                 AiUi.SetStatus(statusBox, statusText, statusBar, $"Gerando render com {model} ({RenderJob.SupportedAspectRatio((double)built.Width / built.Height)})… pode levar alguns minutos.", StatusKind.Info, busy: true);
-                var render = await RenderJob.GenerateAsync(connection.Client, model, built, SelectedQuality(), folder.Text.Trim(), token: connection.ClientToken, cancel: windowCts.Token);
+                var render = await RenderJob.GenerateAsync(connection.Client, model, built, SelectedQuality(), folder.Text.Trim(), token: connection.ClientToken, cancel: token);
                 if (closed) return;
                 lastRender = render;
                 lastModel = model;
                 ShowPreviewBytes(render.Bytes, render.ImagePath);
                 AiUi.SetStatus(statusBox, statusText, statusBar, $"Render pronto em {render.Report.DurationSeconds:0} s: {render.ImagePath}", StatusKind.Ok);
                 objects.IsEnabled = instruction.IsEnabled = true;
+                showButton.IsEnabled = !busy && objects.Items.Count > 0;
             }
             catch (OperationCanceledException)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, "O modelo de imagem demorou demais para responder. Tente de novo ou use uma qualidade menor.", StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, userCancelled ? "Render cancelado. A janela segue aberta." : "O modelo de imagem demorou demais para responder. Tente de novo ou use uma qualidade menor.", StatusKind.Warn);
             }
             catch (Exception error)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, error.Message, StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, Friendly(error), StatusKind.Error);
             }
             finally
             {
+                EndRun();
                 if (!closed) SetBusy(false);
             }
         };
@@ -375,20 +586,22 @@ public static class RenderWindow
         editButton.Click += async (_, _) =>
         {
             if (busy || closed || passes is null || lastRender is null || objects.SelectedItem is not ComboBoxItem { Tag: JsonObject chosen }) return;
-            if (string.IsNullOrWhiteSpace(instruction.Text))
+            var instructionText = InstructionText();
+            if (instructionText.Length == 0)
             {
                 AiUi.SetStatus(statusBox, statusText, statusBar, "Diga o que mudar no objeto selecionado.", StatusKind.Warn);
                 return;
             }
+            // Antes de editar, mostra o objeto no 3D: o usuario confere que escolheu o elemento certo.
+            ShowSelectedInRevit();
             SetBusy(true);
+            var token = StartRun();
             try
             {
-                var ids = chosen["element_ids"] is JsonArray many
-                    ? many.Select(n => n!.GetValue<long>()).ToList()
-                    : [long.Parse(chosen["id"]!.ToString().Replace("elem_", ""))];
+                var ids = SelectedIds(chosen);
                 var description = chosen["family_type"]?.ToString() ?? chosen["category"]!.ToString();
                 AiUi.SetStatus(statusBox, statusText, statusBar, $"Editando {description}…", StatusKind.Info, busy: true);
-                using var connection = await AiService.ConnectAsync(windowCts.Token);
+                using var connection = await AiService.ConnectAsync(token);
                 if (closed) return;
                 RawImage? DecodeOnUi(byte[] bytes)
                 {
@@ -396,8 +609,8 @@ public static class RenderWindow
                     try { return window.Dispatcher.Invoke(() => WpfDecoder.Decode(bytes)); }
                     catch (Exception) { return null; }
                 }
-                var edited = await RenderJob.EditAsync(connection.Client, lastModel ?? connection.ImageModel, passes, lastRender.Bytes, ids, instruction.Text.Trim(), description,
-                    passesQuality ?? RenderQuality.TwoK, folder.Text.Trim(), DecodeOnUi, token: connection.ClientToken, cancel: windowCts.Token, previousRenderMime: lastRender.Mime);
+                var edited = await RenderJob.EditAsync(connection.Client, lastModel ?? connection.ImageModel, passes, lastRender.Bytes, ids, instructionText, description,
+                    passesQuality ?? RenderQuality.TwoK, folder.Text.Trim(), DecodeOnUi, token: connection.ClientToken, cancel: token, previousRenderMime: lastRender.Mime);
                 if (closed) return;
                 lastRender = edited.Render;
                 ShowPreviewBytes(edited.Render.Bytes, edited.Render.ImagePath);
@@ -408,14 +621,15 @@ public static class RenderWindow
             }
             catch (OperationCanceledException)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, "O modelo de imagem demorou demais para responder. Tente de novo.", StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, userCancelled ? "Edição cancelada." : "O modelo de imagem demorou demais para responder. Tente de novo.", StatusKind.Warn);
             }
             catch (Exception error)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, error.Message, StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, Friendly(error), StatusKind.Error);
             }
             finally
             {
+                EndRun();
                 if (!closed) SetBusy(false);
             }
         };
@@ -440,7 +654,10 @@ public static class RenderWindow
             catch (Exception error) { AiUi.SetStatus(statusBox, statusText, statusBar, error.Message, StatusKind.Error); }
         };
 
-        window.ShowDialog();
+        _open = window;
+        _openKey = key;
+        // Modeless: o Revit continua utilizavel durante o render (antes ShowDialog travava o programa inteiro ate terminar).
+        window.Show();
     }
 
     private static string Sanitize(string name) => string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));

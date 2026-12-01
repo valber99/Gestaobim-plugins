@@ -59,6 +59,31 @@ public sealed class Camera
     /// <summary>Largura sobre altura da janela (a proporcao da imagem).</summary>
     public double Aspect => (RightEdge - Left) / (Top - Bottom);
 
+    /// <summary>
+    /// A mesma camera com a janela alargada (nunca cortada) ate a proporcao pedida, mantendo o centro. Serve para casar o
+    /// enquadramento com a proporcao que o modelo de imagem aceita: assim as camadas, o manifesto e o render ficam alinhados.
+    /// </summary>
+    public Camera AdjustToAspect(double target)
+    {
+        if (target <= 0 || Math.Abs(Aspect - target) < 1e-9) return this;
+        double left = Left, right = RightEdge, bottom = Bottom, top = Top;
+        if (Aspect < target)
+        {
+            var width = (Top - Bottom) * target;
+            var center = (Left + RightEdge) / 2;
+            left = center - width / 2;
+            right = center + width / 2;
+        }
+        else
+        {
+            var height = (RightEdge - Left) / target;
+            var center = (Bottom + Top) / 2;
+            bottom = center - height / 2;
+            top = center + height / 2;
+        }
+        return new Camera(Eye, Forward, Up, Perspective, left, right, bottom, top, Near);
+    }
+
     public double TanHalfH => (RightEdge - Left) / 2;
     public double TanHalfV => (Top - Bottom) / 2;
 

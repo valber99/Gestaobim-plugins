@@ -40,7 +40,10 @@ public static class RenderPrompt
         foreach (var swatch in manifest.Swatches.OrderBy(s => s.ImageIndex))
             images.Add(new ImagePart($"{swatch.ImageIndex} swatch", "image/png", swatch.Png));
 
-        var prompt = Contract + "\n\nManifest (JSON):\n" + manifest.Manifest.ToJsonString(new JsonSerializerOptions { WriteIndented = false })
+        // O pedido do usuario vai destacado no fim; repetir o texto dentro do JSON fazia o modelo pesar duas vezes a mesma frase.
+        var forModel = (JsonObject)manifest.Manifest.DeepClone();
+        forModel.Remove("user_prompt");
+        var prompt = Contract + "\n\nManifest (JSON):\n" + forModel.ToJsonString(new JsonSerializerOptions { WriteIndented = false })
                      + "\n\nUser request: " + (manifest.Manifest["user_prompt"]?.ToString() is { Length: > 0 } user ? user : "Photorealistic architectural render.");
         return new RenderRequest(prompt, images);
     }

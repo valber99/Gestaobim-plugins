@@ -153,7 +153,8 @@ public static class CotasWindow
             MinWidth = 600,
             MinHeight = 560,
             ResizeMode = ResizeMode.CanResizeWithGrip,
-            ShowInTaskbar = false,
+            // Com botao proprio na barra de tarefas, minimizar esta janela nao minimiza o Revit junto.
+            ShowInTaskbar = true,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
             FontFamily = new FontFamily("Segoe UI"),
             FontSize = 13,
