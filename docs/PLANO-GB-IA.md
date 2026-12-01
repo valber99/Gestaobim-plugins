@@ -125,10 +125,13 @@ Vem primeiro porque **é quase todo determinístico**: só uma etapa usa IA, o r
 
 ### 4.1 Extrator (Revit)
 
-- Vistas aceitas: `ViewPlan`, `ViewSection` e elevações. As vistas 3D ficam fora.
-- Paredes: faces externas e internas, núcleo e eixo, via `HostObjectUtils.GetSideFaces` e referências de
-  `Wall.Location`. Portas e janelas: `FamilyInstance.GetReferences(FamilyInstanceReferenceType.CenterLeftRight /
-  Left / Right)`. Eixos (`Grid`) e pilares.
+- Vistas aceitas: `ViewPlan` (piso, forro, estrutural, área). Cortes, elevações e vistas 3D ficam fora; a cota
+  vertical precisa de níveis e lajes.
+- Paredes: as duas faces de acabamento via `HostObjectUtils.GetSideFaces` (a API não expõe as faces do núcleo — ver
+  9.1) e o eixo via `Wall.Location`. Portas e janelas: `FamilyInstance.GetReferences(FamilyInstanceReferenceType.
+  CenterLeftRight / Left / Right)`. Eixos (`Grid`) e faces de pilar (geometria do pilar, em planta estrutural).
+- Ambientes: `Room.GetBoundarySegments` dá o contorno e as paredes de cada ambiente; a face de parede do lado do
+  ambiente vira referência da cadeia interna dele (`q01`…), que é desenhada dentro do ambiente.
 - Vínculos (`RevitLinkInstance`): `Reference.CreateLinkReference`. Fica na fase 4b, porque cota em vínculo tem
   limitações próprias.
 - Cada referência recebe um ID curto (`r01`, `r02`…) e entra num **resumo da vista**: escala, orientação, paredes
@@ -282,11 +285,14 @@ Executado em 22/11/2026, na ordem 0 → 1 → 4a → 4b → 2 → 3 → 5. Guia 
   desvio passar de 50 mm, a cadeia é desfeita.
 - **Referências de abertura:** as referências Left, Right e CenterLeftRight de portas e janelas são opacas, sem
   posição. A posição de cada uma é medida com uma cota descartável numa transação desfeita.
-- Ainda não feito: miniaturas do catálogo do GB Famílias como referência no render (os swatches vêm do material), cota
-  pelo núcleo da parede (`UseWallCore` está no perfil, mas o extrator ainda usa só as faces de acabamento), vínculos
-  (fase 4b), **cortes e elevações** (a cota vertical precisa de níveis e lajes; o autoteste mostrou que o extrator
-  de plantas trata as paredes cortadas como inclinadas, então a vista é recusada com o motivo) e o modo B do render
-  (ComfyUI).
+- Ainda não feito: miniaturas do catálogo do GB Famílias como referência no render (os swatches vêm do material),
+  vínculos (fase 4b), **cortes e elevações** (a cota vertical precisa de níveis e lajes; o autoteste mostrou que o
+  extrator de plantas trata as paredes cortadas como inclinadas, então a vista é recusada com o motivo) e o modo B do
+  render (ComfyUI).
+- Cota pelo **núcleo da parede**: fica limitada, não pelo plugin, mas pela API. `HostObjectUtils.GetSideFaces` só
+  devolve as faces do `CompoundStructure` (acabamentos); o núcleo não tem `Reference` estável. Com `UseWallCore`
+  ligado, o plugin usa o eixo quando consegue ler e avisa na janela; a cota cai na face do acabamento quando não
+  consegue.
 
 ### 9.2 Medido
 

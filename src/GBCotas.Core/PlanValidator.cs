@@ -38,7 +38,7 @@ public static class PlanValidator
             return new PlanParseResult([], [new ChainError("(plano)", "O plano precisa de uma lista \"chains\".")]);
 
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
-        var seenSlots = new HashSet<(Dir, Side, Level)>();
+        var seenSlots = new HashSet<(string?, Dir, Side, Level)>();
         var index = 0;
         foreach (var item in array)
         {
@@ -66,15 +66,38 @@ public static class PlanValidator
             if (!TryEnum<Level>(obj["level"], out var level)) { errors.Add(new ChainError(label, "\"level\" deve ser internal, intermediate ou external.")); continue; }
             var sideDir = side is Side.Top or Side.Bottom ? Dir.X : Dir.Y;
             if (sideDir != dir) { errors.Add(new ChainError(label, $"Uma cadeia em {dir} nao pode ficar no lado {side}.")); continue; }
-            if (!seenSlots.Add((dir, side, level))) { errors.Add(new ChainError(label, $"Ja existe uma cadeia {level} em {side}.")); continue; }
+
+            var roomId = obj["room"]?.ToString()?.Trim();
+            if (string.IsNullOrWhiteSpace(roomId)) roomId = null;
+            RoomRef? room = null;
+            if (roomId is not null)
+            {
+                room = view.FindRoom(roomId);
+                if (room is null) { errors.Add(new ChainError(label, $"O ambiente \"{roomId}\" nao existe nesta vista.")); continue; }
+                if (level != Level.Internal) { errors.Add(new ChainError(label, "Cadeia de ambiente e sempre do nivel internal (dentro do ambiente).")); continue; }
+            }
+            if (!seenSlots.Add((roomId, dir, side, level)))
+            {
+                errors.Add(new ChainError(label, roomId is null ? $"Ja existe uma cadeia {level} em {side}." : $"Ja existe uma cadeia {level} no ambiente {roomId}."));
+                continue;
+            }
 
             if (obj["refs"] is not JsonArray refArray) { errors.Add(new ChainError(label, "Faltou a lista \"refs\".")); continue; }
             var ids = refArray.Select(r => r?.ToString() ?? "").ToList();
-            var problem = CheckRefs(ids, dir, view);
+            var problem = CheckRefs(ids, dir, view) ?? CheckRoomRefs(ids, room);
             if (problem is not null) { errors.Add(new ChainError(label, problem)); continue; }
-            chains.Add(new Chain(label, dir, side, level, ids));
+            chains.Add(new Chain(label, dir, side, level, ids, roomId));
         }
         return new PlanParseResult(chains, errors);
+    }
+
+    /// <summary>Cadeia de ambiente so pode usar referencias que delimitam aquele ambiente (senao a linha sairia do ambiente).</summary>
+    private static string? CheckRoomRefs(IReadOnlyList<string> ids, RoomRef? room)
+    {
+        if (room is null) return null;
+        var allowed = new HashSet<string>(room.RefIds, StringComparer.Ordinal);
+        var outside = ids.FirstOrDefault(id => !allowed.Contains(id));
+        return outside is null ? null : $"A referencia \"{outside}\" nao delimita o ambiente \"{room.Name}\".";
     }
 
     private static string? CheckRefs(IReadOnlyList<string> ids, Dir dir, ViewSummary view)

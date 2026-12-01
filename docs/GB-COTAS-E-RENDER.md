@@ -23,17 +23,32 @@ nova a cada sessão do Revit, e fecha junto com o Revit.
 ### GB Cotas (painel IA → Cotar vista)
 
 1. Abra uma **planta** (de piso, de forro, estrutural ou de área). Para cotar só uma parte, selecione as paredes antes.
-2. Clique em **Cotar vista** (painel **IA**). A janela mostra o resumo das referências da vista e permite planejar as cadeias propostas (interna, intermediária e externa de cada lado), com o número de segmentos de cada uma.
-3. Opcional: escreva um pedido para a IA (por exemplo, "cote as fachadas em três linhas e os banheiros por dentro") e
-   clique em **Planejar cotas** (desmarque **"Usar IA para planejar as cadeias"** para usar apenas as regras do escritório). A IA só escolhe referências da lista que o plugin montou. Uma cadeia com referência
-   que não existe, ou com referências que não são paralelas, é recusada e aparece com o motivo.
-4. Marque as cadeias que quer e clique em **Criar cotas**.
+2. Clique em **Cotar vista** (painel **IA**). A janela mostra o resumo da vista (faces, aberturas, eixos, pilares e
+   ambientes), a **prévia desenhada** da planta com as cadeias planejadas e a lista de cadeias, com o número de segmentos
+   de cada uma.
+3. Escolha quem planeja:
+   - **Cotar com regras**: offline e determinístico, com o perfil do escritório. Se o pedido citar ambientes pelo nome
+     ("cote os banheiros por dentro"), o plugin cota por dentro os ambientes encontrados.
+   - **Planejar com IA**: a IA escolhe as cadeias (inclusive de ambientes) e as **regras completam** os lados e níveis
+     que ela deixou vazios. Ligar a IA nunca deixa o desenho com menos cadeias do que as regras sozinhas.
+   A IA só escolhe referências da lista que o plugin montou. Uma cadeia com referência que não existe, com referências
+   que não são paralelas ou com referência de fora do ambiente é recusada e aparece com o motivo.
+4. Marque as cadeias que quer (a prévia desenha só as marcadas) e clique em **Criar cotas**.
+
+**Ambientes.** O plugin lê os ambientes do próprio Revit (`SpatialElement.GetBoundarySegments`), com as paredes e as
+aberturas de cada um. A cadeia de ambiente é ancorada no retângulo do ambiente e desenhada **dentro** dele, uma em cada
+direção: junto da parede de baixo (medindo x) e da parede da esquerda (medindo y). São três formas de escolher os
+ambientes: selecionando-os no Revit antes de abrir a janela, citando o nome no pedido, ou deixando a IA escolher.
+
+**Pilares.** Em planta estrutural (ou arquitetônica com pilares), as faces dos pilares entram como referência: dá para
+cotar pilar a pilar, que é como o estrutural cota.
 
 O que o plugin garante:
 
 - As cotas são **nativas do Revit** e associadas às faces. Se a parede mudar, a cota acompanha.
 - As linhas não se sobrepõem entre si nem a tags, textos ou cotas que já estavam na vista. Quando há colisão, a linha
-  é afastada para fora.
+  é afastada para fora (e, na cadeia de ambiente, para dentro do ambiente).
+- Cada parede conta **uma vez** na cadeia intermediária: as duas faces da mesma parede não viram duas cotas de 15 cm.
 - Tudo vira **uma operação só**: um Ctrl+Z desfaz.
 - Cada cota é lida de volta depois de criada. Se o Revit medir algo diferente do plano, aquela cadeia é desfeita e
   aparece no aviso final.
@@ -41,13 +56,18 @@ O que o plugin garante:
 
 **Perfil de regras** (botão **Abrir regras…** na janela de cotas): um JSON em `%APPDATA%\GestaoBIM\Cotas\perfil-regras.json`,
 com padrão baseado na NBR 6492. Nele ficam os afastamentos em mm de papel (primeira linha a 10 mm, linhas a cada
-7 mm), a altura do texto, os lados com as três linhas e os lados só com a externa, e a faixa da fachada. Se o arquivo
-tiver erro, o plugin diz qual. Apague o arquivo para voltar ao padrão. Ao clicar em **Planejar cotas**, o arquivo é relido automaticamente.
+7 mm), a altura do texto, os lados com as três linhas e os lados só com a externa, a faixa da fachada, o afastamento
+dentro do ambiente (`RoomOffsetPaperMm`) e o **tipo de cota** que as cotas criadas usam (`DimensionTypeName`, pelo nome
+exato do tipo no projeto; vazio = o tipo padrão da vista). Se o arquivo tiver erro, o plugin diz qual. Apague o arquivo
+para voltar ao padrão. Ao clicar em **Cotar com regras** ou **Planejar com IA**, o arquivo é relido automaticamente.
 
 Limitações:
 
 - **Paredes-cortina** e paredes inclinadas em relação às demais ficam de fora. Uma planta só com paredes-cortina é
   recusada com esse motivo.
+- **Núcleo de parede** (`UseWallCore`): a API do Revit só devolve as faces externas do `CompoundStructure`
+  (`HostObjectUtils.GetSideFaces`); as faces do núcleo não são expostas. Com a opção ligada, o plugin usa o eixo quando
+  consegue ler e avisa na janela; a cota cai na face do acabamento quando não consegue.
 - Planta girada: as cotas seguem a direção da maior parte das paredes.
 - **Cortes e elevações** ainda não são cotados: a cota vertical precisa de níveis e lajes, que o extrator não lê. O
   plugin recusa a vista e diz o motivo.
@@ -85,7 +105,7 @@ Limitações:
 src/GBAi.Shared      gateway (sobe, confere e para o CLIProxyAPI), cliente HTTP, configuracoes, DPAPI, logins OAuth
 src/GBAi.Revit       janela Configurar IA, painel IA e o botao unico (compilado dentro dos dois plugins)
 src/GBCotas.Core     modelo, perfil de regras, validador do plano da IA, planejador por regras, solver de colisao
-src/GBCotas          extrator de referencias (API do Revit), gravacao das cotas, janela, autoteste
+src/GBCotas          extrator de referencias e ambientes (API do Revit), gravacao das cotas, janela, previa, autoteste
 src/GBRender.Core    camera, rasterizador com z-buffer, camadas, PNG, manifesto, pacote, prompts, conferencia da edicao
 src/GBRender         extrator 3D (CustomExporter), janela, autoteste
 ```

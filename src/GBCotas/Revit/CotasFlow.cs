@@ -60,6 +60,8 @@ public static class AuditWriter
             ["plan_retried"] = plan.Retried,
             ["plan_note"] = plan.Note,
             ["chains_planned"] = plan.Chains.Count,
+            ["room_chains_planned"] = plan.Chains.Count(c => c.IsRoom),
+            ["room_chains_placed"] = solved.Placed.Count(p => p.Chain.IsRoom),
             ["chains_rejected_by_validator"] = new JsonArray(plan.Rejected.Select(e => (JsonNode?)new JsonObject { ["chain"] = e.ChainId, ["reason"] = e.Message }).ToArray()),
             ["chains_placed"] = solverAudit.Placed,
             ["chains_unplaced"] = new JsonArray(solved.Unplaced.Select(u => (JsonNode?)new JsonObject { ["chain"] = u.Chain.Id, ["reason"] = u.Reason }).ToArray()),

@@ -4,6 +4,48 @@ Desde a **0.4.0** os plugins saem num instalador único (cinco desde a 0.5.0), c
 Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (prefixo "DWG" abaixo), **GB Famílias**
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
+
+## 0.5.7 — GB Cotas, GB Material Studio e o aviso de versão nova
+
+### Melhorado
+- **Aviso de versão nova (todos os plugins)**: o botão da faixa agora se chama **Nova versão** e, na primeira vez que um plugin vê uma versão mais nova, o Revit abre um quadro com o botão *Baixar o instalador agora* — uma vez por sessão do Revit, sem repetir. Antes o único sinal era a bolinha vermelha no ícone do botão "Sobre", fácil de não ver.
+- **GB Cotas (ambientes)**: o plugin passou a ler os ambientes da vista pelo próprio Revit (`SpatialElement.GetBoundarySegments`), com as paredes e as aberturas que delimitam cada um. Cadeia de ambiente é ancorada no retângulo do ambiente e desenhada **dentro** dele, uma em cada direção — é o "cotar os banheiros por dentro" que a documentação prometia e não existia. Os ambientes são escolhidos pela seleção no Revit, pelo nome citado no pedido ("cote os banheiros por dentro") ou pela IA.
+- **GB Cotas (IA não substitui mais as regras)**: as cadeias válidas da IA entram no plano e as regras do escritório completam os lados e níveis que ela deixou vazios. Ligar a IA deixou de poder entregar menos cadeias do que as regras sozinhas; a origem do plano (`Ai`, `AiWithRules`, `AiThenRules`, `Rules`) vai para o relatório.
+- **GB Cotas (pilares)**: as faces dos pilares entram como referência em planta estrutural (e arquitetônica com pilares), a partir da geometria do pilar — dá para cotar pilar a pilar.
+- **GB Cotas (janela)**: dois botões no lugar do antigo *Planejar cotas* + caixa "Usar IA" — **Cotar com regras** (offline e determinístico) e **Planejar com IA** — e uma **prévia desenhada** da planta com as cadeias planejadas, que mostra só as cadeias marcadas.
+- **GB Cotas (perfil)**: `DimensionTypeName` escolhe o tipo de cota pelo nome (vazio = tipo padrão da vista) e `RoomOffsetPaperMm` controla o afastamento da linha dentro do ambiente.
+- **GB Cotas (prompt da IA)**: o prompt passou a levar só as referências que encostam em alguma fachada, as dos ambientes e as duas pontas de cada direção (teto de 700), em vez da vista inteira — menos contexto, menos custo e melhor escolha.
+- **GB Material Studio (janela)**: o organizador virou modeless e a varredura roda em segundo plano, em passos
+  curtos, com barra de progresso e **Cancelar** — o Revit continua respondendo e o resultado fica na tela até
+  **Atualizar**.
+- **GB Material Studio (duplicados)**: dois critérios — *só aparência* (cor, padrões, transparência e o conteúdo
+  completo do material de render, com o caminho das texturas normalizado) e *aparência + classe* — e a escolha do
+  principal pelo usuário (**Tornar principal**), com o mais usado como padrão.
+- **GB Material Studio (consolidar)**: **Consolidar duplicados** troca as referências dos duplicados pelo
+  principal — camadas dos tipos compostos, parâmetros de material, material de categoria e faces pintadas (com a
+  contagem do que será repintado antes de confirmar) — e exclui só o que o Revit confirma sem uso. Um passo de
+  desfazer.
+- **GB Material Studio (onde é usado)**: o painel **Onde é usado** lista tipo, instância, categoria e pintura de
+  cada material, com a contagem de faces pintadas.
+- **GB Material Studio (aparências órfãs)**: a exclusão dos não usados leva junto os materiais de aparência que
+  nenhum material usa.
+- **GB Material Studio (miniatura)**: a lista mostra a textura do material quando existe (senão a cor).
+- **GB Material Studio (famílias)**: **Analisar famílias** abre cada `.rfa` carregado, sem salvar, e conta o
+  material sem uso dentro dele.
+- **GB Material Studio (relatório)**: **Exportar CSV** grava nome, classe, usos, situação, duplicado de e onde é
+  usado (separador `;`), mais o resumo das famílias.
+
+### Corrigido
+- **GB Cotas (cotas de 15 cm)**: as duas faces da mesma parede não viram mais duas referências na cadeia intermediária; fica a face de fora do prédio.
+- **GB Cotas (documentação)**: o exemplo "cotar os banheiros por dentro" agora é possível; a limitação de núcleo de parede ficou explícita.
+- **GB Material Studio (assinatura)**: dois materiais de bibliotecas diferentes com a mesma aparência não são mais
+  dados como diferentes por causa de propriedades internas do asset (versão, GUID, nome local) e do caminho da
+  textura.
+
+### Conhecido
+- **GB Material Studio (limpar família)**: o organizador só analisa o `.rfa`; limpar dentro da família exige salvar
+  cada arquivo, e o Revit não desfaz alteração feita em outro documento.
+
 ## 0.5.6 — GB Render no dia a dia: janela própria, enquadramento da vista e edição de um objeto
 
 ### Melhorado

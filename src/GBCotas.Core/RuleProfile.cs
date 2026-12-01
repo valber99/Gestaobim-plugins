@@ -36,8 +36,18 @@ public sealed class RuleProfile
 
     public List<Side> ExternalOnlySides { get; set; } = [Side.Bottom, Side.Right];
 
-    /// <summary>Usar o nucleo da parede em vez do acabamento nas referencias de parede (executivo estrutural).</summary>
+    /// <summary>
+    /// Executivo estrutural: tenta cotar o eixo do nucleo da parede em vez do acabamento. A API do Revit nao expoe as faces do nucleo
+    /// (HostObjectUtils.GetSideFaces devolve so as faces externas do CompoundStructure); quando o eixo nao puder ser lido, a face do
+    /// acabamento e usada e a janela avisa. Sem este campo, a cadeia intermediaria usa UMA face por parede (a que encosta na fachada).
+    /// </summary>
     public bool UseWallCore { get; set; }
+
+    /// <summary>Da face da construcao ate a primeira linha de cota, quando a cadeia e de dentro de um ambiente.</summary>
+    public double RoomOffsetPaperMm { get; set; } = 6;
+
+    /// <summary>Nome do tipo de cota (Dimension Type) que as cotas criadas devem usar. Vazio = o tipo padrao da vista.</summary>
+    public string DimensionTypeName { get; set; } = "";
 
     /// <summary>Margem, em mm do modelo, para dizer que uma referencia pertence a uma fachada (espessura de parede e algo mais).</summary>
     public double FacadeBandMm { get; set; } = 700;
@@ -71,6 +81,7 @@ public sealed class RuleProfile
         Positive(TextHeightPaperMm, nameof(TextHeightPaperMm));
         Positive(FacadeBandMm, nameof(FacadeBandMm));
         if (TextGapPaperMm < 0 || CollisionMarginPaperMm < 0) throw new ArgumentException("Folgas nao podem ser negativas.");
+        Positive(RoomOffsetPaperMm, nameof(RoomOffsetPaperMm));
         if (MaxPushSteps is < 1 or > 500) throw new ArgumentException("MaxPushSteps fora do intervalo 1..500.");
         if (MaxChains is < 1 or > 200) throw new ArgumentException("MaxChains fora do intervalo 1..200.");
     }

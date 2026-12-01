@@ -36,6 +36,11 @@ public static class DimensionWriter
         transaction.SetFailureHandlingOptions(options);
         transaction.Start();
 
+        // Tipo de cota pelo nome do perfil: e o que faz a cota sair no padrao do escritorio (seta, tamanho de texto, unidade).
+        var dimensionType = FindDimensionType(doc, rules.DimensionTypeName);
+        if (dimensionType is null && !string.IsNullOrWhiteSpace(rules.DimensionTypeName))
+            report.Warnings.Add($"O tipo de cota \"{rules.DimensionTypeName}\" nao existe neste projeto: usei o tipo padrao da vista.");
+
         foreach (var placed in chains)
         {
             using var sub = new SubTransaction(doc);
@@ -50,6 +55,11 @@ public static class DimensionWriter
                     ? Line.CreateBound(extraction.Point(first, placed.LinePos), extraction.Point(last, placed.LinePos))
                     : Line.CreateBound(extraction.Point(placed.LinePos, first), extraction.Point(placed.LinePos, last));
                 var dimension = doc.Create.NewDimension(view, line, refs);
+                if (dimensionType is not null)
+                {
+                    try { dimension.DimensionType = dimensionType; }
+                    catch (Autodesk.Revit.Exceptions.ArgumentException) { /* tipo nao serve para cota linear: fica o padrao */ }
+                }
                 doc.Regenerate();
 
                 // O Revit aceita criar uma cota entre planos que nao sao paralelos e a deixa invalida (valor -1, apagada no fim): le de volta antes.
@@ -80,6 +90,14 @@ public static class DimensionWriter
         transaction.Commit();
         group.Assimilate();
         return report;
+    }
+
+    private static DimensionType? FindDimensionType(Document doc, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var wanted = name.Trim();
+        return new FilteredElementCollector(doc).OfClass(typeof(DimensionType)).Cast<DimensionType>()
+            .FirstOrDefault(type => string.Equals(type.Name?.Trim(), wanted, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Maior diferenca, em mm, entre os valores medidos pelo Revit e os do plano.</summary>

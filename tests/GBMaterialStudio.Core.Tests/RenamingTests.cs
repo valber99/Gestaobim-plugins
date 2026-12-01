@@ -85,7 +85,7 @@ public class RenamingTests
 
 public class DuplicateFinderTests
 {
-    private static Candidate C(long key, string name, string signature, int usage) => new(key, name, signature, usage);
+    private static Candidate C(long key, string name, string signature, int usage) => new(key, name, "", usage, signature, signature);
 
     [Fact]
     public void Primary_is_the_most_used()
@@ -107,4 +107,25 @@ public class DuplicateFinderTests
     [Fact]
     public void No_duplicates_means_no_groups() =>
         Assert.Empty(DuplicateFinder.Group([C(1, "A", "x", 0), C(2, "B", "y", 0)]));
+
+    [Fact]
+    public void Appearance_basis_groups_materials_whose_class_differs()
+    {
+        Candidate[] both =
+        [
+            new(1, "Concreto A", "Concreto", 3, "cinza", "cinza|Concreto"),
+            new(2, "Concreto B", "Estrutura", 0, "cinza", "cinza|Estrutura"),
+        ];
+        Assert.Empty(DuplicateFinder.Group(both, DuplicateBasis.Full));
+        Assert.Single(DuplicateFinder.Group(both, DuplicateBasis.Appearance));
+    }
+
+    [Fact]
+    public void Chosen_primary_wins_over_the_most_used()
+    {
+        var group = Assert.Single(DuplicateFinder.Group(
+            [C(1, "Grama 2", "verde", 0), C(2, "Grama", "verde", 5)], DuplicateBasis.Full, new HashSet<long> { 1 }));
+        Assert.Equal("Grama 2", group.Primary.Name);
+        Assert.Equal(["Grama"], group.Duplicates.Select(d => d.Name));
+    }
 }

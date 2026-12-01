@@ -112,25 +112,37 @@ public static class Renamer
     }
 }
 
-public sealed record Candidate(long Key, string Name, string Signature, int Usage);
+/// <summary>Como dois materiais sao comparados: so a aparencia (mais duplicados) ou aparencia + classe e categoria.</summary>
+public enum DuplicateBasis { Appearance, Full }
+
+/// <summary>
+/// Um material candidato a duplicado, com as duas assinaturas. A comparacao usa uma delas (o criterio escolhido);
+/// a outra fica disponivel para a janela mostrar por que um material entrou ou nao no grupo.
+/// </summary>
+public sealed record Candidate(long Key, string Name, string Class, int Usage, string Appearance, string Full)
+{
+    public string SignatureFor(DuplicateBasis basis) => basis == DuplicateBasis.Appearance ? Appearance : Full;
+}
 
 public sealed record DuplicateGroup(Candidate Primary, IReadOnlyList<Candidate> Duplicates);
 
 public static class DuplicateFinder
 {
     /// <summary>
-    /// Groups candidates that share a signature. The primary of a group is the most used one; ties go to
-    /// the shortest name, then alphabetical order, so the result is stable.
+    /// Groups candidates that share the chosen signature. The primary is the material the user marked as
+    /// primary, else the most used one; ties go to the shortest name, then alphabetical order, so the result is
+    /// stable run to run.
     /// </summary>
-    public static List<DuplicateGroup> Group(IEnumerable<Candidate> candidates)
+    public static List<DuplicateGroup> Group(IEnumerable<Candidate> candidates, DuplicateBasis basis = DuplicateBasis.Full, IReadOnlySet<long>? preferred = null)
     {
         var groups = new List<DuplicateGroup>();
-        foreach (var bucket in candidates.GroupBy(c => c.Signature))
+        foreach (var bucket in candidates.GroupBy(c => c.SignatureFor(basis)))
         {
             var members = bucket.ToList();
             if (members.Count < 2) continue;
             var ordered = members
-                .OrderByDescending(c => c.Usage)
+                .OrderByDescending(c => preferred is not null && preferred.Contains(c.Key))
+                .ThenByDescending(c => c.Usage)
                 .ThenBy(c => c.Name.Length)
                 .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();

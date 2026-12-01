@@ -10,8 +10,8 @@ public sealed record SolverAudit(int Chains, int Placed, int Unplaced, int Segme
 /// <summary>
 /// Posiciona as cadeias do plano: converte milimetros de papel em milimetros do modelo pela escala da vista, empilha as linhas
 /// (interna, intermediaria, externa) a partir da fachada e empurra para fora toda linha cuja faixa bata em outra cadeia, numa tag,
-/// num texto ou numa cota que ja existe. Se nao couber dentro do limite, a cadeia vai para <see cref="SolverResult.Unplaced"/>
-/// com o motivo, e as outras seguem.
+/// num texto ou numa cota que ja existe. Cadeia de ambiente usa o retangulo do ambiente como ancora e e empurrada para dentro dele.
+/// Se nao couber dentro do limite, a cadeia vai para <see cref="SolverResult.Unplaced"/> com o motivo, e as outras seguem.
 /// </summary>
 public static class DimSolver
 {
@@ -29,12 +29,15 @@ public static class DimSolver
         var placed = new List<PlacedChain>();
         var unplaced = new List<UnplacedChain>();
 
-        foreach (var group in chains.GroupBy(c => (c.Dir, c.Side)).OrderBy(g => g.Key.Side))
+        foreach (var group in chains.GroupBy(c => (c.Room, c.Dir, c.Side)).OrderBy(g => g.Key.Side).ThenBy(g => g.Key.Room, StringComparer.Ordinal))
         {
-            var (edge, sign) = Edge(group.Key.Side, view.Building);
             var slot = 0;
             foreach (var chain in group.OrderBy(c => c.Level))
             {
+                // Cadeia de ambiente e ancorada no retangulo do ambiente e desenhada PARA DENTRO dele.
+                var anchor = chain.Room is null ? view.Building : view.FindRoom(chain.Room)?.Box ?? view.Building;
+                var (edge, sign) = Edge(chain.Side, anchor);
+                if (chain.IsRoom) sign = -sign;
                 var refs = new List<RefPoint>();
                 string? problem = null;
                 foreach (var id in chain.RefIds)
@@ -66,7 +69,8 @@ public static class DimSolver
                 var first = refs[0].Pos;
                 var last = refs[^1].Pos;
 
-                var baseOffset = (rules.FirstOffsetPaperMm + slot * rules.LineSpacingPaperMm) * scale;
+                var firstOffset = chain.IsRoom ? rules.RoomOffsetPaperMm : rules.FirstOffsetPaperMm;
+                var baseOffset = (firstOffset + slot * rules.LineSpacingPaperMm) * scale;
                 PlacedChain? result = null;
                 var attempts = 0;
                 for (var push = 0; push <= rules.MaxPushSteps; push++)

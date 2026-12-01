@@ -86,8 +86,11 @@ public static class AboutHub
         button.ToolTip = updates.IsEmpty
             ? Tooltip
             : distinctVersions.Count == 1
-                ? $"Há uma nova versão do Gestão BIM disponível ({distinctVersions[0]}). Clique para baixar."
+                ? $"Há uma nova versão do Gestão BIM disponível ({distinctVersions[0]}). Clique no botão para baixar."
                 : "Há versão nova: " + string.Join("; ", updates.OrderBy(u => u.Key).Select(u => $"{u.Key} {u.Value}")) + ". Clique para ver.";
+        // O texto do botao muda, nao so a bolinha do icone: o aviso passa a ser visivel de longe na faixa.
+        button.ItemText = updates.IsEmpty ? "Sobre" : "Nova versão";
+        UpdateBanner.MaybeAnnounce(updates);
     }
 
     /// <summary>Clique no botao: consulta todos os plugins ao mesmo tempo e mostra uma janela so.</summary>
@@ -147,6 +150,8 @@ public static class AboutHub
         var dialog = new TaskDialog("Gestão BIM")
         {
             MainInstruction = "Gestão BIM",
+            // Icone de alerta quando ha versao nova: a janela tambem precisa dizer isso de longe.
+            MainIcon = links.Count > 0 ? TaskDialogIcon.TaskDialogIconWarning : TaskDialogIcon.TaskDialogIconInformation,
             MainContent = string.Join("\n\n", parts),
             FooterText = "Código-fonte e licença AGPL-3.0: github.com/valber99/Gestaobim-plugins",
             CommonButtons = TaskDialogCommonButtons.Close,

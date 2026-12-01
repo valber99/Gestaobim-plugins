@@ -1,4 +1,5 @@
 using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
 using Gestaobim.Cotas.Core;
 
 namespace Gestaobim.Cotas.Revit;
@@ -12,6 +13,9 @@ public sealed class Extraction
     public required XYZ Origin { get; init; }
     public required XYZ Right { get; init; }
     public required XYZ Up { get; init; }
+
+    /// <summary>Contornos das paredes e dos ambientes para a previa desenhada da janela.</summary>
+    public IReadOnlyList<PlanLine> Segments { get; init; } = [];
 
     public XYZ Point(double xMm, double yMm) => Origin + Right * (xMm / ViewExtractor.FtToMm) + Up * (yMm / ViewExtractor.FtToMm);
 }
@@ -40,7 +44,12 @@ public static class ViewExtractor
         var origin = view.Origin;
         var warnings = new List<string>();
         var raw = new List<Raw>();
-        var restrict = onlyThese is { Count: > 0 } ? new HashSet<ElementId>(onlyThese) : null;
+        // Selecionar ambientes no Revit e um pedido ("cote estes ambientes"), nao um filtro de paredes: os ambientes saem da
+        // selecao e o resto da vista continua disponivel para as cadeias de fachada.
+        var picked = onlyThese is { Count: > 0 } ? onlyThese.ToList() : new List<ElementId>();
+        var pickedRooms = picked.Where(id => doc.GetElement(id) is Room).Select(id => id.Value).ToHashSet();
+        picked.RemoveAll(id => doc.GetElement(id) is Room);
+        var restrict = picked.Count > 0 ? new HashSet<ElementId>(picked) : null;
         bool Allowed(Element e) => restrict is null || restrict.Contains(e.Id);
         var (right, up, angle, share) = DominantBasis(doc, view, Allowed);
         if (Math.Abs(angle) > 1e-4) warnings.Add($"A obra está girada {angle:0.##}° em relação à vista: as cotas seguem a direção das paredes.");
@@ -51,6 +60,7 @@ public static class ViewExtractor
         // ---- paredes: as duas faces de cada parede alinhada com a vista
         var skewed = 0;
         var curtain = 0;
+        var segments = new List<PlanLine>();
         foreach (var wall in new FilteredElementCollector(doc, view.Id).OfClass(typeof(Wall)).Cast<Wall>().Where(Allowed))
         {
             if (wall.Location is not LocationCurve { Curve: Line line }) continue;
@@ -66,6 +76,10 @@ public static class ViewExtractor
             var b = Along(line.GetEndPoint(1), otherAxis);
             var lo = Math.Min(a, b);
             var hi = Math.Max(a, b);
+            var center = Along(line.GetEndPoint(0), measureAxis) * FtToMm;
+            segments.Add(measure == Dir.Y
+                ? new PlanLine(lo * FtToMm, center, hi * FtToMm, center)
+                : new PlanLine(center, lo * FtToMm, center, hi * FtToMm));
             foreach (var layer in new[] { ShellLayerType.Exterior, ShellLayerType.Interior })
             {
                 IList<Reference> faces;
@@ -140,21 +154,65 @@ public static class ViewExtractor
         }
         if (unresolved > 0) warnings.Add($"{unresolved} abertura(s) sem planos de referência utilizáveis (esquerda/direita) ou fora do alinhamento da vista foram ignoradas.");
 
+        // ---- pilares: face a face de pilar, que e como o estrutural cota (a vista estrutural aceita EngineeringPlan)
+        var columnFaces = 0;
+        foreach (var category in new[] { BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_Columns })
+        {
+            foreach (var column in new FilteredElementCollector(doc, view.Id).OfCategory(category).WhereElementIsNotElementType().OfType<FamilyInstance>().Where(Allowed))
+            {
+                var bb = column.get_BoundingBox(view);
+                if (bb is null) continue;
+                var xs = new List<double>();
+                var ys = new List<double>();
+                foreach (var x in new[] { bb.Min.X, bb.Max.X })
+                    foreach (var y in new[] { bb.Min.Y, bb.Max.Y })
+                    {
+                        var corner = new XYZ(x, y, bb.Min.Z) - origin;
+                        xs.Add(corner.DotProduct(right) * FtToMm);
+                        ys.Add(corner.DotProduct(up) * FtToMm);
+                    }
+                var x0 = xs.Min(); var x1 = xs.Max(); var y0 = ys.Min(); var y1 = ys.Max();
+                var options = new Options { View = view, ComputeReferences = true, IncludeNonVisibleObjects = false };
+                var seen = new HashSet<(Dir, long)>();
+                foreach (var solid in column.get_Geometry(options)?.OfType<Solid>() ?? Array.Empty<Solid>())
+                {
+                    if (solid.Volume <= 0) continue;
+                    foreach (var planar in solid.Faces.OfType<PlanarFace>())
+                    {
+                        if (planar.Reference is null) continue;
+                        Dir dir;
+                        XYZ axis;
+                        if (IsAlong(planar.FaceNormal, right)) { dir = Dir.X; axis = right; }
+                        else if (IsAlong(planar.FaceNormal, up)) { dir = Dir.Y; axis = up; }
+                        else continue;
+                        var pos = Math.Round(Along(planar.Origin, axis) * FtToMm, 1);
+                        if (!seen.Add((dir, (long)Math.Round(pos * 10)))) continue;
+                        raw.Add(new Raw(dir, RefKind.Column, pos, dir == Dir.X ? y0 : x0, dir == Dir.X ? y1 : x1, $"Pilar {column.Name}", column.Id.Value, planar.Reference));
+                        columnFaces++;
+                    }
+                }
+            }
+        }
+        if (columnFaces > 0) warnings.Add($"{columnFaces} face(s) de pilar usadas como referencia.");
+
         // ---- ids estaveis (ordem por direcao e posicao) e o resumo
         var ordered = raw.OrderBy(r => r.Dir).ThenBy(r => r.Pos).ThenBy(r => r.Kind).ThenBy(r => r.ElementId).ToList();
         var refs = new List<RefPoint>();
         var map = new Dictionary<string, Reference>(StringComparer.Ordinal);
+        var refByRaw = new Dictionary<Raw, string>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < ordered.Count; i++)
         {
             var r = ordered[i];
             var id = $"r{i + 1:000}";
-            refs.Add(new RefPoint(id, r.Dir, r.Kind, Math.Round(r.Pos, 1), Math.Round(r.PerpMin, 1), Math.Round(r.PerpMax, 1), r.Label, r.ElementId));
+            refs.Add(new RefPoint(id, r.Dir, r.Kind, Math.Round(r.Pos, 1), Math.Round(r.PerpMin, 1), Math.Round(r.PerpMax, 1), r.Label, r.ElementId, r.HostId));
             map[id] = r.Reference;
+            refByRaw[r] = id;
         }
 
+        var rooms = CollectRooms(doc, view, origin, right, up, ordered, refByRaw, pickedRooms, warnings);
         var obstacles = CollectObstacles(doc, view, origin, right, up);
-        var summary = new ViewSummary(view.Scale <= 0 ? 100 : view.Scale, view.Name, view.Discipline.ToString(), building, refs, obstacles);
-        return new Extraction { Summary = summary, References = map, Warnings = warnings, Origin = origin, Right = right, Up = up };
+        var summary = new ViewSummary(view.Scale <= 0 ? 100 : view.Scale, view.Name, view.Discipline.ToString(), building, refs, obstacles, rooms);
+        return new Extraction { Summary = summary, References = map, Warnings = warnings, Origin = origin, Right = right, Up = up, Segments = segments };
     }
 
     private static bool IsAlong(XYZ direction, XYZ axis) => direction.CrossProduct(axis).GetLength() <= AngleTolerance;
@@ -200,7 +258,7 @@ public static class ViewExtractor
         return Math.Min(d, Math.PI / 2 - d) <= 1e-5;
     }
 
-    private sealed record Raw(Dir Dir, RefKind Kind, double Pos, double PerpMin, double PerpMax, string Label, long ElementId, Reference Reference);
+    private sealed record Raw(Dir Dir, RefKind Kind, double Pos, double PerpMin, double PerpMax, string Label, long ElementId, Reference Reference, long? HostId = null);
 
     private static List<Raw> ResolveOpening(Document doc, View view, FamilyInstance opening, XYZ origin, XYZ right, XYZ up)
     {
@@ -257,8 +315,79 @@ public static class ViewExtractor
         var perpMin = (otherPos - thickness / 2) * FtToMm;
         var perpMax = (otherPos + thickness / 2) * FtToMm;
         var label = $"{opening.Category?.Name}: {opening.Symbol?.FamilyName} - {opening.Name}";
-        result.Add(new Raw(measure, RefKind.Opening, left.Pos * FtToMm, perpMin, perpMax, label + " (esq.)", opening.Id.Value, left.Reference));
-        result.Add(new Raw(measure, RefKind.Opening, rightSide.Pos * FtToMm, perpMin, perpMax, label + " (dir.)", opening.Id.Value, rightSide.Reference));
+        var host = (opening.Host as Wall)?.Id.Value;
+        result.Add(new Raw(measure, RefKind.Opening, left.Pos * FtToMm, perpMin, perpMax, label + " (esq.)", opening.Id.Value, left.Reference, host));
+        result.Add(new Raw(measure, RefKind.Opening, rightSide.Pos * FtToMm, perpMin, perpMax, label + " (dir.)", opening.Id.Value, rightSide.Reference, host));
+        return result;
+    }
+
+    /// <summary>
+    /// Ambientes da vista. Os circuitos vem do proprio Revit (SpatialElement.GetBoundarySegments) e dizem quais paredes delimitam cada
+    /// ambiente; cada parede ja esta na lista de referencias com as duas faces, entao basta escolher a face do lado do ambiente. As
+    /// aberturas que estao naquelas paredes e dentro do retangulo do ambiente tambem entram (sao os vaos da cadeia interna).
+    /// </summary>
+    private static List<RoomRef> CollectRooms(Document doc, View view, XYZ origin, XYZ right, XYZ up, List<Raw> ordered, Dictionary<Raw, string> refByRaw, ISet<long> pickedRooms, List<string> warnings)
+    {
+        var result = new List<RoomRef>();
+        var options = new SpatialElementBoundaryOptions { SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish };
+        double X(XYZ p) => (p - origin).DotProduct(right) * FtToMm;
+        double Y(XYZ p) => (p - origin).DotProduct(up) * FtToMm;
+        var skipped = 0;
+
+        foreach (var room in new FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>().OrderBy(r => r.Number, StringComparer.Ordinal))
+        {
+            if (result.Count >= 200) break;
+            IList<IList<BoundarySegment>>? loops;
+            try { loops = room.GetBoundarySegments(options); }
+            catch (Exception error) when (error is Autodesk.Revit.Exceptions.ApplicationException or Autodesk.Revit.Exceptions.InvalidOperationException) { skipped++; continue; }
+            if (loops is null || loops.Count == 0) { skipped++; continue; }
+
+            var xs = new List<double>();
+            var ys = new List<double>();
+            var ids = new List<(Dir Dir, string Id)>();
+            var walls = new HashSet<long>();
+            foreach (var segment in loops.SelectMany(loop => loop))
+            {
+                var curve = segment.GetCurve();
+                if (curve is null) continue;
+                var p0 = curve.GetEndPoint(0);
+                var p1 = curve.GetEndPoint(1);
+                var ax = X(p0); var ay = Y(p0);
+                var bx = X(p1); var by = Y(p1);
+                xs.Add(ax); xs.Add(bx); ys.Add(ay); ys.Add(by);
+                if (segment.ElementId is null || segment.ElementId == ElementId.InvalidElementId) continue;
+                var wallId = segment.ElementId.Value;
+                walls.Add(wallId);
+
+                // Parede ao longo de x produz referencia em y (e vice-versa); a face do lado do ambiente e a mais proxima do contorno.
+                var alongX = Math.Abs(bx - ax) >= Math.Abs(by - ay);
+                var dir = alongX ? Dir.Y : Dir.X;
+                var target = alongX ? (ay + by) / 2 : (ax + bx) / 2;
+                var face = ordered.Where(r => r.ElementId == wallId && r.Dir == dir && r.Kind != RefKind.Opening)
+                    .OrderBy(r => Math.Abs(r.Pos - target)).FirstOrDefault();
+                if (face is not null && Math.Abs(face.Pos - target) <= 400 && refByRaw.TryGetValue(face, out var faceId)) ids.Add((dir, faceId));
+            }
+            if (xs.Count == 0) { skipped++; continue; }
+
+            var minX = xs.Min(); var maxX = xs.Max();
+            var minY = ys.Min(); var maxY = ys.Max();
+            foreach (var opening in ordered.Where(r => r.Kind == RefKind.Opening && r.HostId.HasValue && walls.Contains(r.HostId.Value)))
+            {
+                var inside = opening.Dir == Dir.X
+                    ? opening.Pos >= minX - 1 && opening.Pos <= maxX + 1 && opening.PerpMax >= minY - 1 && opening.PerpMin <= maxY + 1
+                    : opening.Pos >= minY - 1 && opening.Pos <= maxY + 1 && opening.PerpMax >= minX - 1 && opening.PerpMin <= maxX + 1;
+                if (inside && refByRaw.TryGetValue(opening, out var openingId)) ids.Add((opening.Dir, openingId));
+            }
+
+            if (maxX - minX < 600 || maxY - minY < 600) { skipped++; continue; }
+            var distinct = ids.GroupBy(i => i.Id, StringComparer.Ordinal).Select(g => g.First().Id).ToList();
+            if (distinct.Count < 2) { skipped++; continue; }
+
+            var name = string.IsNullOrWhiteSpace(room.Name) ? room.Number : room.Name.Trim();
+            result.Add(new RoomRef($"q{result.Count + 1:00}", name, new Box(minX, minY, maxX, maxY), distinct, pickedRooms.Contains(room.Id.Value)));
+        }
+
+        if (skipped > 0) warnings.Add($"{skipped} ambiente(s) sem contorno fechado nesta vista (ou pequenos demais) foram ignorados.");
         return result;
     }
 

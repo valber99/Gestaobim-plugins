@@ -43,6 +43,24 @@ public static class CotasWindow
             });
         }
 
+        if (rules.UseWallCore)
+        {
+            content.Children.Add(new Border
+            {
+                Background = AiUi.WarnBg,
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(0, 0, 0, 8),
+                Child = new TextBlock
+                {
+                    Text = "Núcleo de parede está ligado no perfil. A API do Revit não expõe as faces do núcleo: onde o eixo não puder ser lido, a cota usa a face do acabamento.",
+                    FontSize = 11.5,
+                    Foreground = AiUi.WarnFg,
+                    TextWrapping = TextWrapping.Wrap,
+                },
+            });
+        }
+
         // Card 1: Pedido e planejamento
         var reqPanel = new StackPanel();
         var request = new TextBox
@@ -56,21 +74,18 @@ public static class CotasWindow
         };
         reqPanel.Children.Add(request);
 
-        var useAi = new CheckBox
-        {
-            Content = "Usar IA para planejar as cadeias (desmarcado = usa apenas as regras do escritório)",
-            IsChecked = true,
-            Margin = new Thickness(0, 8, 0, 0),
-            Foreground = AiUi.TitleFg,
-        };
-        reqPanel.Children.Add(useAi);
-        reqPanel.Children.Add(AiUi.Note("A IA só escolhe quais referências formam cada cadeia. Posições, afastamentos e ausência de colisões são calculados pelo programa."));
+        reqPanel.Children.Add(AiUi.Note("Escolha quem planeja: as regras do escritório (offline e determinísticas) ou a IA. A IA só escolhe quais referências formam cada cadeia; posições, afastamentos e colisões continuam sendo do programa."));
 
-        var plan = AiUi.PrimaryButton("Planejar cotas");
-        plan.Margin = new Thickness(0, 0, 8, 0);
+        var planRules = AiUi.PrimaryButton("Cotar com regras");
+        planRules.Margin = new Thickness(0, 0, 8, 0);
+        planRules.ToolTip = "Planeja com o perfil do escritório, sem chamar a IA. Cote os ambientes citados no pedido pelo nome.";
+        var planAi = AiUi.PrimaryButton("Planejar com IA");
+        planAi.Margin = new Thickness(0, 0, 8, 0);
+        planAi.ToolTip = "A IA escolhe as cadeias (inclusive de ambientes) e as regras completam o que faltar.";
         var configBtn = AiUi.SecondaryButton("Configurar IA…");
         var planRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        planRow.Children.Add(plan);
+        planRow.Children.Add(planRules);
+        planRow.Children.Add(planAi);
         planRow.Children.Add(configBtn);
         reqPanel.Children.Add(planRow);
 
@@ -92,6 +107,19 @@ public static class CotasWindow
         selRow.Children.Add(selectNone);
         listPanel.Children.Add(selRow);
 
+        var preview = new PlanPreview(new ExtractionView(extraction.Segments, summary.AllRooms))
+        {
+            Height = 230,
+            Background = AiUi.WindowBg,
+        };
+        listPanel.Children.Add(new Border
+        {
+            Child = preview,
+            BorderBrush = AiUi.CardBorder,
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 0, 8),
+        });
+
         var list = new StackPanel { Margin = new Thickness(4) };
         var listScroll = new ScrollViewer
         {
@@ -103,7 +131,7 @@ public static class CotasWindow
             Background = AiUi.WindowBg,
         };
         listPanel.Children.Add(listScroll);
-        content.Children.Add(AiUi.Card("Cadeias planejadas (prévia)", listPanel, new Thickness(0)));
+        content.Children.Add(AiUi.Card("Cadeias planejadas (prévia desenhada)", listPanel, new Thickness(0)));
 
         // Rodape
         var rulesButton = AiUi.SecondaryButton("Abrir regras…");
@@ -134,7 +162,9 @@ public static class CotasWindow
 
         var subtitle = $"Vista: {viewName} (1:{summary.Scale:0})  ·  {summary.Refs.Count} referências (" +
                        $"{summary.Refs.Count(r => r.Kind is RefKind.ExteriorFace or RefKind.InteriorFace)} faces, " +
-                       $"{summary.Refs.Count(r => r.Kind == RefKind.Opening)} aberturas, {summary.Refs.Count(r => r.Kind == RefKind.Axis)} eixos)";
+                       $"{summary.Refs.Count(r => r.Kind == RefKind.Opening)} aberturas, {summary.Refs.Count(r => r.Kind == RefKind.Axis)} eixos, " +
+                       $"{summary.Refs.Count(r => r.Kind == RefKind.Column)} faces de pilar)" +
+                       (summary.AllRooms.Count > 0 ? $"  ·  {summary.AllRooms.Count} ambientes" : "");
         var header = AiUi.Header("GB Cotas — Cotar vista", subtitle);
 
         var mainDock = new DockPanel { Background = AiUi.WindowBg };
@@ -184,37 +214,60 @@ public static class CotasWindow
             catch (Exception error) { MessageBox.Show(window, error.Message, CotasFlow.Title, MessageBoxButton.OK, MessageBoxImage.Warning); }
         };
 
-        plan.Click += async (_, _) =>
+        async Task PlanAsync(bool withAi)
         {
             if (closed) return;
-            plan.IsEnabled = false;
+            planRules.IsEnabled = false;
+            planAi.IsEnabled = false;
             configBtn.IsEnabled = false;
             create.IsEnabled = false;
             selRow.Visibility = Visibility.Collapsed;
             list.Children.Clear();
             boxes.Clear();
-            AiUi.SetStatus(statusBox, statusText, statusBar, useAi.IsChecked == true ? "Conectando à IA e planejando cadeias…" : "Planejando pelas regras do escritório…", StatusKind.Info, busy: true);
+            preview.SetChains([], _ => true);
+            AiUi.SetStatus(statusBox, statusText, statusBar, withAi ? "Conectando à IA e planejando cadeias…" : "Planejando pelas regras do escritório…", StatusKind.Info, busy: true);
             try
             {
                 activeRules = CotasPaths.LoadProfile();
-                AiConnection? connection = null;
-                string? connectionNote = null;
-                if (useAi.IsChecked == true)
+                if (withAi)
                 {
+                    AiConnection? connection = null;
+                    var connectionNote = (string?)null;
                     try { connection = await AiService.ConnectAsync(windowCts.Token); }
                     catch (OperationCanceledException) { return; }
                     catch (Exception error) when (error is GatewayException or AiException)
                     {
                         connectionNote = "Sem IA (" + error.Message + "). Usei as regras do escritório.";
                     }
+                    if (closed) { connection?.Dispose(); return; }
+                    var model = connection?.PlanModel ?? "";
+                    if (connection is not null && model.Length == 0) connectionNote = AiService.NoModelsMessage + " Usei as regras do escritório.";
+                    try { outcome = await AiPlanner.PlanAsync(connection?.Client, model, summary, activeRules, request.Text, windowCts.Token); }
+                    finally { connection?.Dispose(); }
+                    if (closed) return;
+                    if (connectionNote is not null) outcome = outcome with { Note = connectionNote };
                 }
-                if (closed) { connection?.Dispose(); return; }
-                var model = connection?.PlanModel ?? "";
-                if (connection is not null && model.Length == 0) connectionNote = AiService.NoModelsMessage + " Usei as regras do escritório.";
-                try { outcome = await AiPlanner.PlanAsync(connection?.Client, model, summary, activeRules, request.Text, windowCts.Token); }
-                finally { connection?.Dispose(); }
-                if (closed) return;
-                if (connectionNote is not null) outcome = outcome with { Note = connectionNote };
+                else
+                {
+                    outcome = new PlanOutcome(RulePlanner.Plan(summary, activeRules), [], PlanSource.Rules, false, null);
+                }
+
+                // Ambientes citados no pedido ou selecionados no Revit antes de abrir a janela: entram como cadeias internas, uma em cada
+                // direcao, desde que o plano ainda nao tenha cotado aquele ambiente.
+                var missingRooms = RulePlanner.MatchRooms(summary, request.Text)
+                    .Concat(summary.AllRooms.Where(r => r.Selected))
+                    .DistinctBy(r => r.Id)
+                    .Where(r => !outcome.Chains.Any(c => c.Room == r.Id))
+                    .ToList();
+                if (missingRooms.Count > 0)
+                {
+                    var roomNote = $"Ambientes cotados por dentro: {string.Join(", ", missingRooms.Select(r => r.Name))}.";
+                    outcome = outcome with
+                    {
+                        Chains = outcome.Chains.Concat(RulePlanner.PlanRooms(summary, activeRules, missingRooms)).ToList(),
+                        Note = outcome.Note is null ? roomNote : outcome.Note + " " + roomNote,
+                    };
+                }
 
                 solved = DimSolver.Solve(outcome.Chains, summary, activeRules);
                 foreach (var placed in solved.Placed.OrderBy(p => p.Chain.Side).ThenBy(p => p.Chain.Level))
@@ -225,10 +278,13 @@ public static class CotasWindow
                         IsChecked = true,
                         Margin = new Thickness(6, 4, 6, 2),
                         Foreground = AiUi.TitleFg,
-                        Content = $"{SideName(placed.Chain.Side)} · {LevelName(placed.Chain.Level)} · {placed.Refs.Count} refs · {placed.SegmentLengths.Count} vão(s) · {length:#,0} mm"
+                        Content = (placed.Chain.Room is { } roomId ? $"{summary.FindRoom(roomId)?.Name ?? roomId} · " : "")
+                                  + $"{SideName(placed.Chain.Side)} · {LevelName(placed.Chain.Level)} · {placed.Refs.Count} refs · {placed.SegmentLengths.Count} vão(s) · {length:#,0} mm"
                                   + (placed.ShiftedSegments.Count > 0 ? $" · {placed.ShiftedSegments.Count} texto(s) deslocado(s)" : "")
                                   + (placed.Attempts > 1 ? " · afastada p/ evitar colisão" : ""),
                     };
+                    box.Checked += (_, _) => preview.InvalidateVisual();
+                    box.Unchecked += (_, _) => preview.InvalidateVisual();
                     list.Children.Add(box);
                     boxes.Add((box, placed));
                 }
@@ -240,6 +296,7 @@ public static class CotasWindow
                 var source = outcome.Source switch
                 {
                     PlanSource.Ai => outcome.Retried ? "plano da IA (corrigido numa 2ª tentativa)" : "plano da IA",
+                    PlanSource.AiWithRules => "plano da IA, completado pelas regras onde faltou",
                     PlanSource.AiThenRules => "regras do escritório (a IA não deu um plano válido)",
                     _ => "regras do escritório",
                 };
@@ -249,6 +306,7 @@ public static class CotasWindow
                     kind);
                 create.IsEnabled = solved.Placed.Count > 0;
                 selRow.Visibility = boxes.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                preview.SetChains(solved.Placed, chain => boxes.Any(b => ReferenceEquals(b.Chain, chain) && b.Box.IsChecked == true));
             }
             catch (OperationCanceledException) { }
             catch (Exception error)
@@ -257,9 +315,12 @@ public static class CotasWindow
             }
             finally
             {
-                if (!closed) { plan.IsEnabled = true; configBtn.IsEnabled = true; }
+                if (!closed) { planRules.IsEnabled = true; planAi.IsEnabled = true; configBtn.IsEnabled = true; }
             }
-        };
+        }
+
+        planRules.Click += async (_, _) => await PlanAsync(false);
+        planAi.Click += async (_, _) => await PlanAsync(true);
 
         create.Click += (_, _) =>
         {

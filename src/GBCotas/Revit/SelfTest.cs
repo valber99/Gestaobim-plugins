@@ -108,7 +108,19 @@ internal static class SelfTest
                         $"{summary.Refs.Count} (paredes {summary.Refs.Count(r => r.Kind is RefKind.ExteriorFace or RefKind.InteriorFace)}, aberturas {summary.Refs.Count(r => r.Kind == RefKind.Opening)}, eixos {summary.Refs.Count(r => r.Kind == RefKind.Axis)}); obstaculos {summary.Obstacles.Count}");
                     foreach (var warning in extraction.Warnings) log.Info(warning);
 
-                    var chains = RulePlanner.Plan(summary, rules);
+                    // Ambientes: ate 4, para o autoteste provar tambem a cota DENTRO do ambiente.
+                    IReadOnlyList<Chain> roomChains = [];
+                    if (summary.AllRooms.Count > 0)
+                    {
+                        var sample = summary.AllRooms.Take(4).ToList();
+                        roomChains = RulePlanner.PlanRooms(summary, rules, sample);
+                        var nomes = string.Join(", ", sample.Select(r => r.Name));
+                        var detalhe = summary.AllRooms.Count + " ambiente(s) (" + nomes + "); " + roomChains.Count + " cadeia(s) de ambiente planejada(s)";
+                        log.Check($"{label}: ambientes lidos do Revit", roomChains.Count > 0, detalhe);
+                    }
+                    else log.Info("nenhum ambiente nesta vista");
+
+                    var chains = RulePlanner.Plan(summary, rules).Concat(roomChains).ToList();
                     var solved = DimSolver.Solve(chains, summary, rules);
                     var audit = DimSolver.Audit(solved, summary, rules);
                     log.Check($"{label}: cadeias planejadas e posicionadas", solved.Placed.Count > 0, $"{chains.Count} planejadas, {solved.Placed.Count} posicionadas, {solved.Unplaced.Count} nao couberam");

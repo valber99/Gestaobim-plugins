@@ -65,18 +65,31 @@ porque um `.rvt` salvo numa versão não abre em versão anterior.
 
 ## Organizar materiais
 
-Mostra cada material com a situação (usado, não usado, duplicado) e o número de usos.
+Abre uma janela que fica ao lado do Revit sem travá-lo: a varredura roda em segundo plano, em passos curtos, com
+barra de progresso e **Cancelar**. O resultado fica na tela até você clicar em **Atualizar**.
 
-- **Filtros:** Todos, Não usados, Duplicados, e busca por nome, classe ou "duplicado de".
-- **Selecionar não usados** e **Excluir não usados selecionados**. Um material só é tratado como não usado
-  quando a varredura própria e o `GetUnusedElements` do Revit (o critério do Purge Unused) concordam. Cada
-  exclusão é desfeita se removeria outros elementos.
-- **Selecionar duplicados** marca os materiais com o mesmo conteúdo, para você decidir o que manter.
+- **Lista:** cada material com a miniatura (a textura quando existe, senão a cor), classe, número de usos, o grupo
+  de duplicados e a situação. **Onde é usado** mostra o tipo, a instância, a categoria ou a pintura de face de cada
+  uso.
+- **Critério de duplicados:** *só aparência* (cor, padrões, transparência e o conteúdo do material de render) ou
+  *aparência + classe* (mais conservador). O critério muda o resultado na hora, sem varrer de novo.
+- **Tornar principal** escolhe qual material do grupo fica; sem escolha, o principal é o mais usado.
+- **Consolidar duplicados** troca as referências dos duplicados pelo principal: camadas dos tipos compostos,
+  parâmetros de material, material de categoria e faces pintadas (a pergunta diz quantas serão repintadas). Depois
+  da troca, o Revit diz o que ficou sem uso e só isso é excluído; o que continuar em uso fica e aparece no aviso.
+  É uma entrada só de desfazer.
+- **Selecionar não usados** e **Excluir não usados**. Um material só é tratado como não usado quando a varredura e
+  o `GetUnusedElements` do Revit (o critério do Purge Unused) concordam. As aparências que nenhum material usa vão
+  junto, e cada exclusão é desfeita se removeria outros elementos.
 - **Renomear em lote:** localizar e substituir (texto simples ou expressão regular, com `\1` para grupos),
   prefixo, sufixo e caixa (MAIÚSCULAS, minúsculas, Primeira maiúscula, Cada Palavra). **Pré-visualizar**
   mostra o novo nome e a situação antes de **Aplicar renomeação**. Aplica aos selecionados; sem seleção,
   a todos os filtrados.
-- Excluir ou renomear é uma entrada só de desfazer.
+- **Famílias:** **Analisar famílias** abre cada `.rfa` carregado, sem salvar, e conta o material sem uso dentro
+  dele. Limpar dentro da família é com você: o Revit não desfaz alteração feita em outro documento.
+- **Exportar CSV** grava nome, classe, usos, situação, duplicado de e onde é usado, com `;` (abre direto no
+  Excel em português), mais o resumo das famílias.
+- Excluir, consolidar ou renomear é uma entrada só de desfazer.
 
 ## Aplicar em tipo
 

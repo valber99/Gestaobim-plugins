@@ -67,6 +67,8 @@ public static class Flows
             Dialogs.Alert("Abra um projeto para organizar seus materiais.");
             return;
         }
+        // A janela e modeless: o dispatcher precisa existir antes dela para receber os passos da varredura.
+        _ = RevitDispatcher.Instance;
         OrganizeWindow.Show(doc);
     }
 

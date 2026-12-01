@@ -445,9 +445,10 @@ public class AiPlannerTests
     {
         var ai = new FakeAi(_ => "Aqui esta:\n```json\n" + Good + "\n```");
         var outcome = await AiPlanner.PlanAsync(ai, "m", Sample.Plan(), new RuleProfile(), "cote as fachadas");
-        Assert.Equal(PlanSource.Ai, outcome.Source);
+        Assert.Equal(PlanSource.AiWithRules, outcome.Source);   // a IA entra e as regras completam os slots que ela deixou vazios
         Assert.False(outcome.Retried);
-        Assert.Equal(2, outcome.Chains.Count);
+        Assert.Equal(["c1", "c2"], outcome.Chains.Take(2).Select(c => c.Id));
+        Assert.Equal(outcome.Chains.Count, outcome.Chains.Select(c => (c.Dir, c.Side, c.Level)).Distinct().Count());
         Assert.Contains("cote as fachadas", ai.Prompts[0]);
         Assert.Contains("\"r01\"", ai.Prompts[0]);
         Assert.Contains("1:50", ai.Prompts[0]);
@@ -459,7 +460,7 @@ public class AiPlannerTests
         var ai = new FakeAi(_ => Bad, _ => Good);
         var outcome = await AiPlanner.PlanAsync(ai, "m", Sample.Plan(), new RuleProfile(), "");
         Assert.True(outcome.Retried);
-        Assert.Equal(PlanSource.Ai, outcome.Source);
+        Assert.Equal(PlanSource.AiWithRules, outcome.Source);
         Assert.Equal(2, ai.Calls);
         Assert.Contains("inventada", ai.Prompts[1]);
         Assert.Contains("nao existe", ai.Prompts[1]);
@@ -472,8 +473,8 @@ public class AiPlannerTests
         var mixed = """{"chains":[{"id":"ok","dir":"x","side":"top","level":"external","refs":["r01","r02"]},{"id":"ruim","dir":"x","side":"bottom","level":"external","refs":["r01","zzz"]}]}""";
         var ai = new FakeAi(_ => mixed);
         var outcome = await AiPlanner.PlanAsync(ai, "m", Sample.Plan(), new RuleProfile(), "");
-        Assert.Equal(PlanSource.Ai, outcome.Source);
-        Assert.Equal(["ok"], outcome.Chains.Select(c => c.Id));
+        Assert.Equal(PlanSource.AiWithRules, outcome.Source);
+        Assert.Equal("ok", outcome.Chains[0].Id);
         Assert.Equal("ruim", Assert.Single(outcome.Rejected).ChainId);
         Assert.Equal(2, ai.Calls);
     }
