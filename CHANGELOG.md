@@ -5,7 +5,7 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
-## Não publicado — Conta Higgsfield (MCP)
+## 0.5.8 — Conta Higgsfield (MCP)
 
 ### Adicionado
 - **Conta Higgsfield no GB Render**: em *Configurar IA* há uma seção **Conta Higgsfield (MCP)** para conectar a sua
