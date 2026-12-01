@@ -5,6 +5,21 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## Não publicado — Conta Higgsfield (MCP)
+
+### Adicionado
+- **Conta Higgsfield no GB Render**: em *Configurar IA* há uma seção **Conta Higgsfield (MCP)** para conectar a sua
+  conta em higgsfield.ai pelo login do site (OAuth com PKCE; nada de chave de API). O render escolhe entre o gateway
+  e a conta Higgsfield, e o modelo de imagem vem do catálogo da conta (`nano_banana_pro` como padrão).
+- **Aviso de créditos**: cada imagem gerada pela conta desconta créditos — o MCP não tem os modelos de plano
+  ilimitado do site. O saldo pode ser consultado pelo botão *Atualizar saldo*.
+- **Imagens de referência**: o conector envia as referências do render pelo próprio MCP (`media_upload` →
+  `media_confirm`) e usa o id delas na geração.
+
+### Corrigido
+- **GB Render com o gateway fora do ar**: quando o provedor de imagens é a conta Higgsfield, o render continua
+  funcionando mesmo sem o gateway local; só o planejamento por texto avisa o que falta configurar.
+
 ## 0.5.7 — GB Cotas, GB Material Studio e o aviso de versão nova
 
 ### Melhorado

@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Gestaobim.Ai.Higgsfield;
 
 namespace Gestaobim.Ai.Revit;
 
@@ -19,6 +20,14 @@ public static class AiSettingsWindow
 
     /// <summary>Valor em branco mostrado no combo: o plugin escolhe o melhor modelo de imagem disponivel.</summary>
     private const string AutoImageModel = "(automático — o plugin escolhe)";
+
+    /// <summary>Valor em branco do modelo da Higgsfield: o conector usa o modelo padrao dele.</summary>
+    private const string AutoHiggsfieldModel = "(automático — nano_banana_pro)";
+
+    public const string HiggsfieldNote =
+        "Conectar a sua conta Higgsfield usa o login do próprio site (OAuth do servidor MCP) e o plugin passa a gerar imagens " +
+        "com os créditos dessa conta. Cada imagem desconta créditos: pelo MCP não existem os modelos de plano ilimitado do site.\n\n" +
+        "Abrir o navegador e conectar agora?";
 
     public const string OAuthRisk =
         "Conectar uma ASSINATURA (Claude, ChatGPT, Antigravity) usa o login dela fora do aplicativo oficial. Os termos dessas assinaturas, em geral, " +
@@ -82,8 +91,76 @@ public static class AiSettingsWindow
             Margin = new Thickness(0, 4, 0, 0),
         };
 
+        // ---- Conta Higgsfield (MCP): gera com a conta do usuario, sem chave de API
+        var higgsBox = new ComboBox { IsEditable = true, Padding = new Thickness(6, 4, 6, 4), Margin = new Thickness(0, 2, 0, 4) };
+        higgsBox.Items.Add(AutoHiggsfieldModel);
+        foreach (var known in HiggsfieldClient.KnownImageModels) higgsBox.Items.Add(known);
+        higgsBox.Text = string.IsNullOrWhiteSpace(settings.HiggsfieldModel) ? AutoHiggsfieldModel : settings.HiggsfieldModel;
+        var higgsStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = AiUi.MutedFg, FontSize = 12.5, Margin = new Thickness(0, 0, 0, 8) };
+        var connectHiggsfield = AiUi.SecondaryButton("Conectar conta Higgsfield");
+        connectHiggsfield.Margin = new Thickness(0, 0, 8, 4);
+        var refreshHiggsfield = AiUi.SecondaryButton("Atualizar saldo");
+        refreshHiggsfield.Margin = new Thickness(0, 0, 8, 4);
+        var disconnectHiggsfield = AiUi.SecondaryButton("Desconectar conta");
+        disconnectHiggsfield.Margin = new Thickness(0, 0, 0, 4);
+        var higgsButtons = new WrapPanel();
+        higgsButtons.Children.Add(connectHiggsfield);
+        higgsButtons.Children.Add(refreshHiggsfield);
+        higgsButtons.Children.Add(disconnectHiggsfield);
+        var higgsBalance = "";
+
+        void ShowHiggsfieldStatus()
+        {
+            var session = HiggsfieldAuth.Current;
+            var connected = session is not null && session.HasTokens;
+            connectHiggsfield.IsEnabled = !busy;
+            refreshHiggsfield.IsEnabled = !busy && connected;
+            disconnectHiggsfield.IsEnabled = !busy && connected;
+            connectHiggsfield.Content = connected ? "Reconectar conta Higgsfield" : "Conectar conta Higgsfield";
+            higgsStatus.Text = connected
+                ? "Conectada como " + session!.Label
+                  + (string.IsNullOrWhiteSpace(session.Plan) ? "" : " · " + session.Plan)
+                  + (higgsBalance.Length == 0 ? "" : "\n" + higgsBalance)
+                : "Nenhuma conta Higgsfield conectada. O login abre o navegador e o token fica cifrado neste usuário; " +
+                  "cada imagem gerada desconta créditos da conta.";
+        }
+        ShowHiggsfieldStatus();
+
+        var providerGateway = new RadioButton
+        {
+            Content = "Gateway local (chave de API ou conta conectada)",
+            GroupName = "imageProvider",
+            IsChecked = !settings.UsesHiggsfield,
+            Foreground = AiUi.TitleFg,
+            Margin = new Thickness(0, 2, 0, 2),
+        };
+        var providerHiggsfield = new RadioButton
+        {
+            Content = "Minha conta Higgsfield (MCP)",
+            GroupName = "imageProvider",
+            IsChecked = settings.UsesHiggsfield,
+            Foreground = AiUi.TitleFg,
+            Margin = new Thickness(0, 2, 0, 6),
+        };
+
+        void UpdateProviderUi()
+        {
+            var viaHiggsfield = providerHiggsfield.IsChecked == true;
+            imageBox.IsEnabled = !viaHiggsfield;
+            higgsBox.IsEnabled = viaHiggsfield;
+            UpdateImageWarning();
+        }
+        providerGateway.Checked += (_, _) => UpdateProviderUi();
+        providerHiggsfield.Checked += (_, _) => UpdateProviderUi();
+        UpdateProviderUi();
+
         void UpdateImageWarning()
         {
+            if (providerHiggsfield.IsChecked == true)
+            {
+                imageModelWarn.Visibility = Visibility.Collapsed;
+                return;
+            }
             var chosen = imageBox.Text.Trim();
             if (chosen.Length == 0 || chosen == AutoImageModel)
             {
@@ -112,6 +189,7 @@ public static class AiSettingsWindow
             disconnect.IsEnabled = !value;
             test.IsEnabled = !value;
             save.IsEnabled = !value;
+            ShowHiggsfieldStatus();
         }
 
         void PopulateModels(IReadOnlyList<string> models)
@@ -224,7 +302,97 @@ public static class AiSettingsWindow
         oauthPanel.Children.Add(AiUi.Note("O login abre o navegador padrão e o token fica salvo apenas na sua pasta de usuário (%LOCALAPPDATA%\\GestaoBIM\\gbai\\auth)."));
         content.Children.Add(AiUi.Card("Contas de assinatura (OAuth)", oauthPanel));
 
-        // ---- 2. Chaves de API
+        // ---- 2. Conta Higgsfield (MCP): a conta do proprio usuario, sem chave de API
+        var higgsPanel = new StackPanel();
+        higgsPanel.Children.Add(higgsStatus);
+        higgsPanel.Children.Add(new TextBlock { Text = "Modelo de imagem da conta Higgsfield", Foreground = AiUi.TitleFg, FontSize = 12.5 });
+        higgsPanel.Children.Add(higgsBox);
+        higgsPanel.Children.Add(higgsButtons);
+        higgsPanel.Children.Add(AiUi.Note(
+            "Usa a sua conta em higgsfield.ai pelo OAuth do servidor MCP: sem chave de API e sem senha guardada no plugin. " +
+            "Cada imagem gerada desconta créditos da conta (o MCP não oferece os modelos de plano ilimitado do site)."));
+        content.Children.Add(AiUi.Card("Conta Higgsfield (MCP)", higgsPanel));
+
+        async Task LoadHiggsfieldAccountAsync()
+        {
+            try
+            {
+                using var higgsfield = HiggsfieldClient.Create(PluginVersion());
+                higgsBalance = await higgsfield.BalanceAsync(windowCts.Token);
+                var models = await higgsfield.ImageModelsAsync(windowCts.Token);
+                if (!closed && models.Count > 0)
+                {
+                    var current = higgsBox.Text;
+                    higgsBox.Items.Clear();
+                    higgsBox.Items.Add(AutoHiggsfieldModel);
+                    foreach (var model in models) higgsBox.Items.Add(model);
+                    higgsBox.Text = string.IsNullOrWhiteSpace(current) ? AutoHiggsfieldModel : current;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception error)
+            {
+                higgsBalance = "Saldo indisponível agora: " + error.Message;
+            }
+            if (!closed) ShowHiggsfieldStatus();
+        }
+
+        connectHiggsfield.Click += async (_, _) =>
+        {
+            if (busy || closed) return;
+            if (!Dialogs.Alert(HiggsfieldNote, Title, ask: true)) return;
+            SetBusy(true);
+            AiUi.SetStatus(statusBox, statusText, statusBar, "Abrindo o navegador para entrar na sua conta Higgsfield. Conclua o login lá (até 5 min)…", StatusKind.Info, busy: true);
+            try
+            {
+                var session = await HiggsfieldAuth.LoginAsync(TimeSpan.FromMinutes(5), windowCts.Token);
+                if (closed) return;
+                providerHiggsfield.IsChecked = true;
+                higgsBalance = "";
+                ShowHiggsfieldStatus();
+                AiUi.SetStatus(statusBox, statusText, statusBar, "Conta Higgsfield conectada (" + session.Label + "). Lendo o saldo…", StatusKind.Info, busy: true);
+                await LoadHiggsfieldAccountAsync();
+                if (closed) return;
+                AiUi.SetStatus(statusBox, statusText, statusBar, "Conta Higgsfield conectada: o render vai gerar as imagens com os créditos dela.", StatusKind.Ok);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception error)
+            {
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, error.Message, StatusKind.Error);
+            }
+            finally
+            {
+                if (!closed) SetBusy(false);
+            }
+        };
+
+        refreshHiggsfield.Click += async (_, _) =>
+        {
+            if (busy || closed) return;
+            SetBusy(true);
+            AiUi.SetStatus(statusBox, statusText, statusBar, "Consultando o saldo da conta Higgsfield…", StatusKind.Info, busy: true);
+            await LoadHiggsfieldAccountAsync();
+            if (closed) return;
+            SetBusy(false);
+            AiUi.SetStatus(statusBox, statusText, statusBar, higgsBalance.Length > 0 ? higgsBalance : "A Higgsfield não informou o saldo agora.", StatusKind.Info);
+        };
+
+        disconnectHiggsfield.Click += (_, _) =>
+        {
+            if (busy || closed) return;
+            if (!Dialogs.Alert("Desconectar a conta Higgsfield deste usuário? O token salvo é apagado e o render volta a precisar do gateway.", Title, ask: true)) return;
+            HiggsfieldAuth.Disconnect();
+            higgsBalance = "";
+            ShowHiggsfieldStatus();
+            AiUi.SetStatus(statusBox, statusText, statusBar, "Conta Higgsfield desconectada.", StatusKind.Ok);
+        };
+
+        // ---- 3. Chaves de API
         var keysPanel = new StackPanel();
         var keyBoxes = new Dictionary<string, PasswordBox>(StringComparer.OrdinalIgnoreCase);
         var keyBadges = new Dictionary<string, TextBlock>(StringComparer.OrdinalIgnoreCase);
@@ -254,17 +422,21 @@ public static class AiSettingsWindow
         keysPanel.Children.Add(AiUi.Note("Guardadas cifradas com DPAPI do Windows (só este usuário, neste computador). Em branco = manter; digite um traço (-) para apagar."));
         content.Children.Add(AiUi.Card("Chaves de API", keysPanel));
 
-        // ---- 3. Modelos por tarefa
+        // ---- 4. Modelos por tarefa
         var modelsPanel = new StackPanel();
         modelsPanel.Children.Add(new TextBlock { Text = "Planejar cotas (texto)", Foreground = AiUi.TitleFg, FontSize = 12.5 });
         modelsPanel.Children.Add(planBox);
         modelsPanel.Children.Add(new TextBlock { Text = "Gerar imagens (render)", Foreground = AiUi.TitleFg, FontSize = 12.5 });
+        modelsPanel.Children.Add(providerGateway);
+        modelsPanel.Children.Add(providerHiggsfield);
         modelsPanel.Children.Add(imageBox);
         modelsPanel.Children.Add(imageModelWarn);
-        modelsPanel.Children.Add(AiUi.Note("Deixe em branco para o plugin escolher automaticamente o melhor modelo disponível para cada tarefa."));
+        modelsPanel.Children.Add(AiUi.Note(
+            "Deixe em branco para o plugin escolher automaticamente o melhor modelo disponível para cada tarefa. " +
+            "Com a conta Higgsfield escolhida, o modelo vem da lista dela e cada imagem desconta créditos."));
         content.Children.Add(AiUi.Card("Modelo de cada tarefa", modelsPanel));
 
-        // ---- 4. Privacidade
+        // ---- 5. Privacidade
         var privPanel = new StackPanel();
         var strip = new CheckBox { Content = "Não enviar fabricante e modelo das famílias no render", IsChecked = settings.StripManufacturers, Foreground = AiUi.TitleFg };
         privPanel.Children.Add(strip);
@@ -292,7 +464,7 @@ public static class AiSettingsWindow
         };
 
         var mainDock = new DockPanel { Background = AiUi.WindowBg };
-        var header = AiUi.Header("Configurar IA", "Conecte contas ou chaves de API e escolha os modelos usados por GB Cotas e GB Render");
+        var header = AiUi.Header("Configurar IA", "Conecte contas ou chaves de API, ligue a sua conta Higgsfield e escolha os modelos de GB Cotas e GB Render");
         DockPanel.SetDock(header, Dock.Top);
         DockPanel.SetDock(footer, Dock.Bottom);
         mainDock.Children.Add(header);
@@ -374,11 +546,19 @@ public static class AiSettingsWindow
         {
             if (OAuthLogin.ConnectedAccounts().Count > 0 || settings.ProviderKeys().Count > 0)
                 await RefreshModelsAsync(restartGateway: false);
+            if (HiggsfieldAuth.IsConnected) await LoadHiggsfieldAccountAsync();
         };
 
         save.Click += async (_, _) =>
         {
             if (busy || closed) return;
+            if (providerHiggsfield.IsChecked == true && !HiggsfieldAuth.IsConnected)
+            {
+                var proceed = Dialogs.Alert(
+                    "Você escolheu a conta Higgsfield para as imagens, mas nenhuma conta está conectada: o render vai pedir que você conecte.\n\nSalvar assim mesmo?",
+                    Title, ask: true);
+                if (!proceed) return;
+            }
             SetBusy(true);
             try
             {
@@ -386,6 +566,9 @@ public static class AiSettingsWindow
                 settings.PlanModel = planBox.Text.Trim();
                 var imageChoice = imageBox.Text.Trim();
                 settings.ImageModel = imageChoice == AutoImageModel ? "" : imageChoice;
+                settings.ImageProvider = providerHiggsfield.IsChecked == true ? "higgsfield" : "";
+                var higgsChoice = higgsBox.Text.Trim();
+                settings.HiggsfieldModel = higgsChoice == AutoHiggsfieldModel || higgsChoice.Length == 0 ? "" : higgsChoice;
                 settings.StripManufacturers = strip.IsChecked == true;
                 settings.PrivacyAcknowledged = true;
                 settings.Save();
@@ -413,6 +596,8 @@ public static class AiSettingsWindow
 
         window.ShowDialog();
     }
+
+    private static string PluginVersion() => typeof(AiSettingsWindow).Assembly.GetName().Version?.ToString() ?? "1.0";
 
     private static bool ApplyKeys(AiSettings settings, Dictionary<string, PasswordBox> boxes, Dictionary<string, TextBlock> badges)
     {

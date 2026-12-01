@@ -15,10 +15,16 @@ A janela é a mesma para os dois plugins. Você escolhe como pagar a IA:
 - **Assinatura** (Claude Code, ChatGPT Codex ou Antigravity). O navegador abre para você entrar. Na primeira vez, a
   janela avisa que usar a assinatura fora do produto do provedor **pode ir contra os termos de uso dele** e levar ao
   bloqueio da conta. Só continua se você aceitar. A chave de API continua disponível como alternativa.
+- **Conta Higgsfield** (só para as imagens do GB Render). O botão **Conectar conta Higgsfield** abre o navegador e você
+  entra na sua conta em higgsfield.ai (OAuth do servidor MCP, sem chave de API e sem guardar a senha). O token fica
+  cifrado neste usuário. Em *Gerar imagens*, escolha **Minha conta Higgsfield (MCP)** e o modelo. Pelo MCP **cada
+  imagem desconta créditos**: os modelos de plano ilimitado do site não estão disponíveis por esse caminho.
+  **Atualizar saldo** mostra os créditos da conta.
 
-Depois, escolha o **modelo de planejamento** (GB Cotas) e o **modelo de imagem** (GB Render). Use **Testar conexão**
-para conferir. A IA passa por um gateway local, o CLIProxyAPI. Ele roda só neste computador (`127.0.0.1`), com uma senha
-nova a cada sessão do Revit, e fecha junto com o Revit.
+Depois, escolha o **modelo de planejamento** (GB Cotas) e **quem gera a imagem** (GB Render): o gateway ou a sua conta
+Higgsfield. Use **Testar conexão** para conferir o gateway. O planejamento e as imagens do gateway passam por um gateway
+local, o CLIProxyAPI: roda só neste computador (`127.0.0.1`), com uma senha nova a cada sessão do Revit, e fecha junto
+com o Revit. As imagens da conta Higgsfield não passam por ele.
 
 ### GB Cotas (painel IA → Cotar vista)
 
@@ -102,7 +108,8 @@ Limitações:
 ## Arquitetura
 
 ```
-src/GBAi.Shared      gateway (sobe, confere e para o CLIProxyAPI), cliente HTTP, configuracoes, DPAPI, logins OAuth
+src/GBAi.Shared      gateway (sobe, confere e para o CLIProxyAPI), cliente HTTP, configuracoes, DPAPI, logins OAuth,
+                     conector Higgsfield por MCP (OAuth + PKCE, transporte JSON-RPC/SSE) e o roteador de imagens
 src/GBAi.Revit       janela Configurar IA, painel IA e o botao unico (compilado dentro dos dois plugins)
 src/GBCotas.Core     modelo, perfil de regras, validador do plano da IA, planejador por regras, solver de colisao
 src/GBCotas          extrator de referencias e ambientes (API do Revit), gravacao das cotas, janela, previa, autoteste
@@ -124,6 +131,7 @@ src/GBRender         extrator 3D (CustomExporter), janela, autoteste
 | O quê | Como |
 |---|---|
 | Núcleos (sem Revit) | `dotnet test tests/GBAi.Shared.Tests`, `tests/GBCotas.Core.Tests`, `tests/GBRender.Core.Tests` |
+| Conector Higgsfield (sem conta) | `GBAi.Shared.Tests`: vetor PKCE do RFC 7636, endereço de autorização, leitura do retorno, SSE com id e notificações, extração de URL/modelo/id e o roteamento gateway × conta |
 | Gateway real | `GBAi.Shared.Tests` sobe o binário de `build/cache/cliproxy-x` se existir: 401/200/413, recusa na rede local, gerenciamento, ACL, dois gateways ao mesmo tempo, exe não aprovado |
 | Dentro do Revit | `build/revit-selftest-ia.ps1 -Plugin Cotas\|Render -Year 2025 -Models a.rvt, b.rvt` (ver [RELEASE.md](RELEASE.md#3-testar-no-revit)) |
 

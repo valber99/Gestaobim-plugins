@@ -22,6 +22,16 @@ public sealed class AiSettings
     /// <summary>Modelo que gera imagens. Vazio = escolher um modelo de imagem da lista.</summary>
     public string ImageModel { get; set; } = "";
 
+    /// <summary>Quem gera as imagens: vazio = gateway (chave ou assinatura); "higgsfield" = conta Higgsfield do usuario.</summary>
+    public string ImageProvider { get; set; } = "";
+
+    /// <summary>Modelo de imagem da Higgsfield. Vazio = o conector usa o modelo padrao.</summary>
+    public string HiggsfieldModel { get; set; } = "";
+
+    /// <summary>True quando as imagens saem pela conta Higgsfield conectada por OAuth.</summary>
+    [JsonIgnore]
+    public bool UsesHiggsfield => string.Equals(ImageProvider, "higgsfield", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>O usuario ja leu o aviso sobre usar a assinatura (OAuth) em vez de chave de API.</summary>
     public bool OAuthRiskAcknowledged { get; set; }
 

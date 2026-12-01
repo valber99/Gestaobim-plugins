@@ -118,6 +118,38 @@ são de negação de serviço sem autenticação. Com `127.0.0.1` só um program
 travada tem que ser posterior à correção, e a fase 1 confere isso. Os alertas do projeto entram na revisão de cada
 troca de versão.
 
+### 3.3 Conector Higgsfield (MCP)
+
+Pedido do usuário: gerar imagens com **a própria conta Higgsfield**, sem chave de API e sem passar pelo gateway.
+
+- **Endereço e protocolo:** `https://mcp.higgsfield.ai/mcp`, MCP sobre HTTP (JSON-RPC 2.0), resposta em JSON ou
+  `text/event-stream`. O cliente guarda o `Mcp-Session-Id` que o servidor mandar e manda `MCP-Protocol-Version` depois
+  do `initialize`.
+- **Login:** OAuth 2.1 *authorization code* + **PKCE S256**, com registro dinâmico do cliente (RFC 7591) em
+  `https://higgsfield.ai/_clerk/oauth/register` — cliente público, `token_endpoint_auth_method=none`, escopos
+  `openid email offline_access`. O retorno vai para um `TcpListener` em `http://127.0.0.1:<porta>/callback` (porta
+  livre escolhida na hora; se ela já estiver presa, um cliente novo é registrado com outra). `HttpListener` foi
+  descartado: no Windows exige ACL de URL ou administrador.
+- **Token:** `access_token` + `refresh_token` num arquivo **cifrado com DPAPI** em
+  `%LOCALAPPDATA%\GestaoBIM\gbai\settings\higgsfield.dat`. O refresh acontece sozinho quando faltam 90 s para
+  expirar e quando o MCP responde 401 (uma nova tentativa). Desconectar apaga o arquivo e tenta revogar do lado da
+  Higgsfield; a revogação é best-effort e não bloqueia a interface.
+- **Ferramentas usadas:** `balance`, `models_explore`, `media_upload` → `PUT` no endereço assinado → `media_confirm`
+  (imagens de referência do render) e `generate_image` com `params.model`, `params.prompt`, `params.aspect_ratio` e
+  `params.medias`. Se o retorno não trouxer a URL, o conector consulta `show_generations` até 6 min pelo id do
+  trabalho e baixa a imagem pelo CDN, sem autenticação.
+- **Créditos:** o MCP **não** oferece os modelos de plano ilimitado do site; toda geração desconta créditos. Isso está
+  na janela e no aviso antes do login. O saldo aparece em *Atualizar saldo*.
+- **Código:** `src/GBAi.Shared/Higgsfield/` (`HiggsfieldAuth.cs` = OAuth, `McpClient.cs` = transporte MCP,
+  `HiggsfieldClient.cs` = saldo, modelos, upload e geração) e `src/GBAi.Shared/RoutedAiGateway.cs`, que decide entre
+  gateway e Higgsfield pela opção `ImageProvider` de `AiSettings` (`""` = gateway, `"higgsfield"` = conta do usuário).
+  O planejamento de cotas continua sempre no gateway.
+- **Quando o gateway não sobe:** se as imagens estão na conta Higgsfield, `AiService.ConnectAsync` devolve a conexão
+  mesmo assim; só o chat falha, com a mensagem que diz o que configurar.
+- **Riscos aceitos:** (a) o esquema das ferramentas do MCP pode mudar sem aviso — o conector lê o resultado por
+  heurística de nomes conhecidos (`result_url`, `upload_url`, `media_id`) e cai num catálogo de modelos conhecido se
+  `models_explore` vier diferente; (b) a porta do retorno muda quando está ocupada, o que registra outro cliente —
+  o registro é gratuito e não pede login; (c) gerar pelo MCP sempre custa créditos, diferente da assinatura do site.
 ## 4. Plugin 2: GB Cotas (primeiro a ser feito)
 
 Vem primeiro porque **é quase todo determinístico**: só uma etapa usa IA, o resultado é verificável no próprio Revit
