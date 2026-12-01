@@ -16,7 +16,7 @@ a aba **Gestão BIM** no Revit.
 | **GB DWG Export** | Exportar DWG | Um único botão que abre a interface unificada para exportar folhas ou vistas em DWG/DXF (múltiplos layouts, model space, layout único ou arquivos separados), sem AutoCAD ([detalhes](docs/GB-DWG-EXPORT.md)) |
 | **GB Famílias** | Famílias | Biblioteca com **41.762 famílias** com busca por texto e por imagem (IA local em RAM), filtros, categorias, favoritos e coleções; baixa e insere no projeto ([detalhes](docs/GB-FAMILIAS.md)) |
 | **GB Cotas** | IA | Cotagem automática de plantas com cotas nativas do Revit sem sobreposição — funciona 100% por regras (NBR 6492) ou com planejamento opcional por IA ([detalhes](docs/GB-COTAS-E-RENDER.md)) |
-| **GB Render** | IA | Renderização arquitetônica com IA a partir da vista 3D do Revit (com camadas estruturais/clay, pré-visualização ao vivo e edição localizada por elemento) ([detalhes](docs/GB-COTAS-E-RENDER.md)) |
+| **GB Render** | IA | Renderização arquitetônica com IA a partir da vista 3D do Revit (com camadas estruturais/clay, pré-visualização ao vivo e edição localizada por elemento), gerando pelo gateway ou **pela sua conta Higgsfield** ([detalhes](docs/GB-COTAS-E-RENDER.md)) |
 
 O instalador leva os cinco plugins, o catálogo local de famílias (banco com previews e embeddings), o motor de busca por
 IA (`gbfam.exe`) e o gateway local de IA (`CLIProxyAPI`). Apenas os arquivos `.rfa` das famílias ficam no servidor e são
