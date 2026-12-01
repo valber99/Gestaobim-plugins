@@ -36,8 +36,10 @@ public static class OrganizeActions
         }
         catch (Exception error)
         {
-            stillUnused = requested;
-            failures.Add($"Nao foi possivel reconferir o que esta sem uso: {error.Message}");
+            // Sem a reconferencia nao da para saber o que ficou sem uso: excluir a lista velha apagaria material que o
+            // usuario voltou a usar. Nada sai e a janela pede uma varredura nova.
+            failures.Add($"Nao foi possivel reconferir o que esta sem uso ({error.Message}): nada foi excluido. Rode a varredura de novo.");
+            return new DeleteResult([], failures, 0);
         }
 
         using var transaction = new Transaction(doc, "Excluir materiais não usados");
@@ -257,19 +259,19 @@ public static class OrganizeActions
             catch (Exception) { continue; }
             if (structure is null) continue;
 
-            var changed = false;
+            var changed = 0;
             for (var i = 0; i < structure.LayerCount; i++)
             {
                 var id = structure.GetMaterialId(i);
                 if (!ElementIds.IsValid(id) || !map.TryGetValue(id.Value, out var to)) continue;
                 structure.SetMaterialId(i, new ElementId(to));
-                changed = true;
-                count++;
+                changed++;
             }
-            if (!changed) continue;
+            if (changed == 0) continue;
             try
             {
                 attributes.SetCompoundStructure(structure);
+                count += changed;   // so conta a camada trocada depois que o tipo aceitou a estrutura
             }
             catch (Exception error)
             {

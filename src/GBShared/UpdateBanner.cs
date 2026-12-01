@@ -32,8 +32,13 @@ public static class UpdateBanner
             if (AppDomain.CurrentDomain.GetData(SessionKey) is true) return;
             AppDomain.CurrentDomain.SetData(SessionKey, true);
 
-            var versions = updates.Values.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
-            var newest = versions.Count > 0 ? versions[^1] : "?";
+            // Versao se compara como numero (0.5.9 < 0.5.10); ordem de texto poria a 0.5.9 no topo para sempre.
+            var versions = updates.Values
+                .Select(text => Version.TryParse(text.TrimStart('v', 'V'), out var parsed) ? parsed : null)
+                .Where(parsed => parsed is not null)
+                .OrderBy(parsed => parsed)
+                .ToList();
+            var newest = versions.Count > 0 ? versions[^1]!.ToString(3) : updates.Values.FirstOrDefault() ?? "?";
             var installed = typeof(UpdateBanner).Assembly.GetName().Version?.ToString(3) ?? "instalada";
             var list = string.Join("\n", updates
                 .OrderBy(p => p.Key, StringComparer.CurrentCultureIgnoreCase)

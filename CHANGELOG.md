@@ -17,6 +17,20 @@ com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<vers
   `media_confirm`) e usa o id delas na geração.
 
 ### Corrigido
+- **GB DWG Export não apaga mais o desenho anterior quando a exportação falha**: o arquivo que já estava na pasta é
+  guardado como `.gb-bak` até o Revit terminar e volta ao lugar se a exportação for recusada (antes ele era apagado
+  antes de exportar e uma recusa deixava a pasta sem o desenho antigo e sem o novo).
+- **GB Material Studio (excluir não usados)**: quando o Revit não consegue reconferir o que ficou sem uso, a exclusão
+  não acontece — antes a lista da varredura era apagada mesmo assim, podendo levar um material que voltou a ser usado.
+  A contagem de referências trocadas em tipos compostos também só conta a camada depois que o tipo aceita a mudança.
+- **Aviso de nova versão (todos)**: a versão mais nova é comparada como número (0.5.10 vem depois de 0.5.9); antes a
+  ordem era de texto e o quadro podia anunciar a versão errada.
+- **Conta Higgsfield**: só uma recusa definitiva do servidor (token vencido ou revogado) desfaz a conexão; servidor fora
+  do ar, limite de pedidos ou resposta estranha na renovação agora pedem para tentar de novo em vez de desconectar.
+- **GB Render**: o rótulo *Trocar o céu e o entorno* quebra em duas linhas em vez de ser cortado, e a pasta de saída
+  não leva mais as chaves do nome da vista (`{3D}` vira `3D`).
+- **GB Famílias (login)**: quando a porta de retorno do navegador está ocupada, o soquete é fechado antes de tentar a
+  próxima porta.
 - **GB Render com a conta Higgsfield salvava o clay no lugar do render**: o MCP devolve, junto do trabalho, o
   endereço das imagens de referência que enviamos — e esse era o endereço baixado. Agora o render espera o
   trabalho (`job_display`/`show_generations`) e só aceita a imagem cujo nome carrega o id do trabalho; se o que

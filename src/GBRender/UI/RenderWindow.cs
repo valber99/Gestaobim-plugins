@@ -102,7 +102,14 @@ public static class RenderWindow
         };
         cfgPanel.Children.Add(environment);
 
-        var replaceBackground = new CheckBox { Content = "Trocar o céu e o entorno visto pelas janelas (o resto da cena não muda)", IsChecked = true, Margin = new Thickness(0, 7, 0, 0), Foreground = AiUi.TitleFg };
+        // Texto em TextBlock com quebra: o rotulo e longo e a coluna e estreita (antes ele era cortado no meio).
+        var replaceBackground = new CheckBox
+        {
+            Content = new TextBlock { Text = "Trocar o céu e o entorno visto pelas janelas (o resto da cena não muda)", TextWrapping = TextWrapping.Wrap },
+            IsChecked = true,
+            Margin = new Thickness(0, 7, 0, 0),
+            Foreground = AiUi.TitleFg,
+        };
         var strip = new CheckBox { Content = "Não enviar fabricante e modelo das famílias", IsChecked = settings.StripManufacturers, Margin = new Thickness(0, 4, 0, 0), Foreground = AiUi.TitleFg };
         cfgPanel.Children.Add(replaceBackground);
         cfgPanel.Children.Add(strip);
@@ -660,7 +667,9 @@ public static class RenderWindow
         window.Show();
     }
 
-    private static string Sanitize(string name) => string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+    // Chaves do nome da vista ("{3D}") nao sao proibidas no Windows, mas sujam o caminho; aqui elas saem.
+    private static string Sanitize(string name) => string.Concat(name.Select(c =>
+        Path.GetInvalidFileNameChars().Contains(c) ? '_' : c == '{' || c == '}' ? ' ' : c)).Trim();
 }
 
 /// <summary>Decodifica PNG, JPEG ou WebP com o WPF para pixels RGB (a conferencia da edicao aceita qualquer formato que o modelo devolver).</summary>

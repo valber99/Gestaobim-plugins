@@ -140,14 +140,15 @@ public sealed class LoopbackListener : IDisposable
     {
         foreach (var port in ports)
         {
+            var listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
             try
             {
-                var listener = new TcpListener(IPAddress.Loopback, port) { ExclusiveAddressUse = true };
                 listener.Start();
                 return new LoopbackListener(listener, port);
             }
             catch (SocketException)
             {
+                try { listener.Stop(); } catch (SocketException) { }   // porta ocupada nao pode deixar o soquete aberto
             }
         }
         throw new IOException("Nao ha porta local livre para receber o login (as portas 53682 a 53684 estao ocupadas).");

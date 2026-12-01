@@ -184,20 +184,41 @@ public static class ExportService
         var plotConfig = Path.Combine(folder, fileName + ".pcp");
         var hadPlotConfig = File.Exists(plotConfig);
 
-        // The user already agreed to overwrite (the plan asked), so the old file goes first instead of trusting how Revit treats it.
-        if (File.Exists(target)) File.Delete(target);
+        // The user already agreed to overwrite (the plan asked), but the old drawing is only thrown away after Revit
+        // succeeds: a refused export used to delete the file and leave nothing in its place. The backup keeps the name
+        // (the side files of an external-reference setup depend on it) and is restored when anything goes wrong.
+        var backup = target + ".gb-bak";
+        if (File.Exists(target))
+        {
+            try { File.Move(target, backup, overwrite: true); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                throw new ExportException($"nao foi possivel substituir {Path.GetFileName(target)}: {error.Message}");
+            }
+        }
 
         ICollection<ElementId> views = [item.Id];
-        var ok = request.Dxf
-            ? doc.Export(folder, fileName, views, DxfOptions(doc, request.RevitSetup))
-            : doc.Export(folder, fileName, views, DwgOptions(doc, request.RevitSetup, merged: request.Mode != OutputMode.SeparateFiles));
+        try
+        {
+            var ok = request.Dxf
+                ? doc.Export(folder, fileName, views, DxfOptions(doc, request.RevitSetup))
+                : doc.Export(folder, fileName, views, DwgOptions(doc, request.RevitSetup, merged: request.Mode != OutputMode.SeparateFiles));
+            if (!ok) throw new ExportException("o Revit recusou a exportacao");
+            try { if (File.Exists(backup)) File.Delete(backup); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        catch
+        {
+            // Restaura o desenho anterior (e apaga o pedaco que o Revit chegou a escrever).
+            try { if (File.Exists(target)) File.Delete(target); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try { if (File.Exists(backup)) File.Move(backup, target, overwrite: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
 
         // Revit writes a plot-settings .pcp beside every export. It is clutter unless the user already had one.
         if (!hadPlotConfig && File.Exists(plotConfig))
         {
             try { File.Delete(plotConfig); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-        if (!ok) throw new ExportException("o Revit recusou a exportacao");
     }
 
     /// <summary>

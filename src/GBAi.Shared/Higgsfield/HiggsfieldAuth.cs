@@ -339,10 +339,16 @@ public static class HiggsfieldAuth
             if (session.HasTokens) HiggsfieldStore.Save(session);
             return session.AccessToken;
         }
-        catch (AiException)
+        catch (AiException error) when (error.Status is 400 or 401 or 403)
         {
+            // Recusa definitiva do servidor (refresh token vencido ou revogado): so aqui a sessao guardada cai.
             HiggsfieldStore.Clear();
-            throw new AiException("A conexao com a sua conta Higgsfield expirou. Abra \"Configurar IA\" e conecte de novo.");
+            throw new AiException("A conexao com a sua conta Higgsfield expirou. Abra \"Configurar IA\" e conecte de novo.", error.Status);
+        }
+        catch (AiException error)
+        {
+            // Servidor fora do ar, limite de pedidos ou resposta estranha: o token guardado continua valendo.
+            throw new AiException("A Higgsfield nao conseguiu renovar a sua sessao agora. Tente de novo em instantes.", error.Status);
         }
     }
 
@@ -356,7 +362,7 @@ public static class HiggsfieldAuth
         {
             var error = node?["error"]?.ToString() ?? text;
             var detail = node?["error_description"]?.ToString();
-            throw new AiException("A Higgsfield recusou o login (" + Redactor.Shorten(error + (string.IsNullOrWhiteSpace(detail) ? "" : ": " + detail), 200) + ").");
+            throw new AiException("A Higgsfield recusou o login (" + Redactor.Shorten(error + (string.IsNullOrWhiteSpace(detail) ? "" : ": " + detail), 200) + ").", (int)response.StatusCode);
         }
         var access = node?["access_token"]?.GetValue<string>();
         if (string.IsNullOrWhiteSpace(access)) throw new AiException("A Higgsfield nao devolveu o token de acesso.");
