@@ -17,6 +17,10 @@ com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<vers
   `media_confirm`) e usa o id delas na geração.
 
 ### Corrigido
+- **GB Render com a conta Higgsfield salvava o clay no lugar do render**: o MCP devolve, junto do trabalho, o
+  endereço das imagens de referência que enviamos — e esse era o endereço baixado. Agora o render espera o
+  trabalho (`job_display`/`show_generations`) e só aceita a imagem cujo nome carrega o id do trabalho; se o que
+  voltar for uma referência, o plugin avisa em vez de salvar uma imagem errada.
 - **GB Render com o gateway fora do ar**: quando o provedor de imagens é a conta Higgsfield, o render continua
   funcionando mesmo sem o gateway local; só o planejamento por texto avisa o que falta configurar.
 

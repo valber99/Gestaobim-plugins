@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
@@ -94,10 +95,16 @@ public sealed class HiggsfieldClient : IDisposable
     public async Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, CancellationToken cancel = default)
     {
         var medias = new JsonArray();
+        var mediaIds = new List<string>();
+        var mediaUrls = new List<string>();
+        var referenceHashes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var image in images)
         {
-            var mediaId = await UploadAsync(image, cancel).ConfigureAwait(false);
-            medias.Add(new JsonObject { ["value"] = mediaId, ["role"] = "image" });
+            var upload = await UploadAsync(image, cancel).ConfigureAwait(false);
+            mediaIds.Add(upload.Id);
+            if (upload.Url is not null) mediaUrls.Add(upload.Url);
+            referenceHashes.Add(Sha256(image.Bytes));
+            medias.Add(new JsonObject { ["value"] = upload.Id, ["role"] = "image" });
         }
 
         var parameters = new JsonObject
@@ -115,16 +122,31 @@ public sealed class HiggsfieldClient : IDisposable
         var inline = FindInlinedImage(result.Raw);
         if (inline is not null) return inline;
 
-        var jobId = FindJobId(result.Structured) ?? FindJobId(result.Raw);
-        var url = FindUrl(result.Structured) ?? FindUrl(result.Raw) ?? FindUrlInText(result.Text);
-        if (url is null && jobId is not null) url = await WaitForResultAsync(jobId, cancel).ConfigureAwait(false);
+        var jobId = FindTopLevelId(result.Structured) ?? FindTopLevelId(result.Raw) ?? FindJobId(result.Structured) ?? FindJobId(result.Raw);
+        string? url = null;
+        string? waitError = null;
+        if (jobId is not null)
+        {
+            try
+            {
+                url = await WaitForResultAsync(jobId, mediaUrls, mediaIds, cancel).ConfigureAwait(false);
+            }
+            catch (AiException error)
+            {
+                waitError = error.Message;
+            }
+        }
+        url ??= (jobId is null ? null : FindUrlWithId(result.Structured, jobId) ?? FindUrlWithId(result.Raw, jobId) ?? FindUrlInTextWithId(result.Text, jobId))
+            ?? FindUrl(result.Structured, mediaUrls, mediaIds) ?? FindUrl(result.Raw, mediaUrls, mediaIds) ?? FindUrlInText(result.Text);
         if (url is null)
-            throw new AiException("A Higgsfield aceitou a geracao, mas nao devolveu a imagem. Confira a conta em higgsfield.ai (Assets).");
+            throw new AiException(waitError ?? "A Higgsfield aceitou a geracao, mas nao devolveu a imagem. Confira a conta em higgsfield.ai (Assets).");
 
-        var bytes = await DownloadAsync(url, cancel).ConfigureAwait(false);
+        var download = await DownloadAsync(url, cancel).ConfigureAwait(false);
+        if (referenceHashes.Contains(Sha256(download.Bytes)))
+            throw new AiException("A Higgsfield devolveu a propria imagem de referencia em vez do render. Gere de novo ou escolha outro modelo.");
         var note = "gerado na conta Higgsfield";
         if (jobId is not null) note += " · trabalho " + jobId;
-        return new ImageResult(bytes.Bytes, bytes.Mime, note);
+        return new ImageResult(download.Bytes, download.Mime, note);
     }
 
     public void Dispose()
@@ -134,7 +156,7 @@ public sealed class HiggsfieldClient : IDisposable
     }
 
     /// <summary>Tres passos do MCP: pede o endereco de envio, sobe os bytes e confirma para virar media_id.</summary>
-    private async Task<string> UploadAsync(ImagePart image, CancellationToken cancel)
+    private async Task<(string Id, string? Url)> UploadAsync(ImagePart image, CancellationToken cancel)
     {
         var name = string.IsNullOrWhiteSpace(image.Label) ? "referencia" : image.Label;
         var extension = image.MimeType switch
@@ -168,30 +190,63 @@ public sealed class HiggsfieldClient : IDisposable
 
         var confirm = await _mcp.CallAsync("media_confirm", new JsonObject { ["media_id"] = mediaId, ["type"] = "image" }, cancel).ConfigureAwait(false);
         if (confirm.IsError) throw new AiException("A Higgsfield nao confirmou a imagem de referencia: " + Redactor.Shorten(confirm.Describe(), 300));
-        return mediaId!;
+        var confirmedUrl = FindUrl(confirm.Structured) ?? FindUrl(confirm.Raw);
+        return (mediaId!, confirmedUrl);
     }
 
-    private async Task<string?> WaitForResultAsync(string jobId, CancellationToken cancel)
+    /// <summary>
+    /// Espera o trabalho ficar pronto. O generate_image as vezes devolve, junto com o id, as URLs das imagens que
+    /// enviamos; o resultado de verdade so vale vindo do job_display ou do item do show_generations.
+    /// </summary>
+    private async Task<string?> WaitForResultAsync(string jobId, IReadOnlyCollection<string> inputUrls, IReadOnlyCollection<string> inputIds, CancellationToken cancel)
     {
         var deadline = DateTime.UtcNow.AddMinutes(6);
-        var delay = TimeSpan.FromSeconds(3);
+        var delay = TimeSpan.FromSeconds(2);
         while (DateTime.UtcNow < deadline)
         {
             await Task.Delay(delay, cancel).ConfigureAwait(false);
             delay = TimeSpan.FromSeconds(Math.Min(10, delay.TotalSeconds + 1));
-            McpToolResult result;
-            try
-            {
-                result = await _mcp.CallAsync("show_generations", new JsonObject { ["limit"] = 10 }, cancel).ConfigureAwait(false);
-            }
-            catch (AiException)
-            {
-                continue;
-            }
-            var url = FindUrl(result.Structured) ?? FindUrl(result.Raw) ?? FindUrlInText(result.Text);
-            if (url is not null && result.AllText.Contains(jobId, StringComparison.Ordinal)) return url;
+
+            var url = await TryJobUrlAsync("job_display", new JsonObject { ["id"] = jobId }, jobId, inputUrls, inputIds, cancel).ConfigureAwait(false);
+            if (url is not null) return url;
+
+            url = await TryJobUrlAsync("show_generations", new JsonObject { ["limit"] = 10 }, jobId, inputUrls, inputIds, cancel).ConfigureAwait(false);
+            if (url is not null) return url;
         }
-        return null;
+        throw new AiException($"A Higgsfield aceitou o trabalho {jobId}, mas a imagem nao ficou pronta em 6 minutos. Confira a conta em higgsfield.ai (Assets) e tente de novo.");
+    }
+
+    /// <summary>Uma consulta de status: le a URL de saida do proprio trabalho, sem pegar as imagens que enviamos.</summary>
+    private async Task<string?> TryJobUrlAsync(string tool, JsonObject arguments, string? jobId, IReadOnlyCollection<string> inputUrls, IReadOnlyCollection<string> inputIds, CancellationToken cancel)
+    {
+        McpToolResult result;
+        try
+        {
+            result = await _mcp.CallAsync(tool, arguments, cancel).ConfigureAwait(false);
+        }
+        catch (AiException)
+        {
+            return null;
+        }
+        if (result.IsError) return null;
+
+        if (jobId is not null)
+        {
+            // A saida da Higgsfield carrega o id do trabalho no proprio nome do arquivo; as imagens que enviamos, nao.
+            // Isso separa o render das referencias mesmo quando o MCP devolve a URL do clay junto do resultado.
+            var byName = FindUrlWithId(result.Structured, jobId) ?? FindUrlWithId(result.Raw, jobId) ?? FindUrlInTextWithId(result.Text, jobId);
+            if (byName is not null) return byName;
+
+            var item = FindNodeWithId(result.Structured, jobId) ?? FindNodeWithId(result.Raw, jobId);
+            var scoped = item is null ? null : FindUrl(item, inputUrls, inputIds);
+            if (scoped is not null && !inputUrls.Contains(scoped, StringComparer.OrdinalIgnoreCase)) return scoped;
+            return null;
+        }
+
+        var found = FindUrl(result.Structured, inputUrls, inputIds) ?? FindUrl(result.Raw, inputUrls, inputIds);
+        if (found is not null) return found;
+        var text = FindUrlInText(result.Text);
+        return text is not null && !inputUrls.Contains(text, StringComparer.OrdinalIgnoreCase) ? text : null;
     }
 
     private async Task<(byte[] Bytes, string Mime)> DownloadAsync(string url, CancellationToken cancel)
@@ -239,38 +294,122 @@ public sealed class HiggsfieldClient : IDisposable
         return null;
     }
 
-    /// <summary>A primeira URL de imagem (http/https) dentro da resposta, procurando pelos nomes que a Higgsfield usa.</summary>
-    public static string? FindUrl(JsonNode? node)
+    /// <summary>
+    /// A primeira URL de imagem (http/https) dentro da resposta, procurando pelos nomes que a Higgsfield usa.
+    /// As URLs das imagens enviadas (<paramref name="excludeUrls"/>) e os objetos que carregam um media_id de
+    /// referencia (<paramref name="excludeIds"/>) ficam de fora: o MCP devolve essas referencias junto do resultado.
+    /// </summary>
+    public static string? FindUrl(JsonNode? node, IReadOnlyCollection<string>? excludeUrls = null, IReadOnlyCollection<string>? excludeIds = null)
     {
         var found = new List<string>();
-        CollectUrls(node, found, preferred: true);
-        if (found.Count == 0) CollectUrls(node, found, preferred: false);
+        CollectUrls(node, found, preferred: true, excludeUrls, excludeIds);
+        if (found.Count == 0) CollectUrls(node, found, preferred: false, excludeUrls, excludeIds);
         return found.FirstOrDefault();
     }
 
-    private static void CollectUrls(JsonNode? node, List<string> found, bool preferred)
+    private static void CollectUrls(JsonNode? node, List<string> found, bool preferred, IReadOnlyCollection<string>? excludeUrls, IReadOnlyCollection<string>? excludeIds)
     {
         switch (node)
         {
             case JsonArray array:
-                foreach (var item in array) CollectUrls(item, found, preferred);
+                foreach (var item in array) CollectUrls(item, found, preferred, excludeUrls, excludeIds);
                 break;
             case JsonObject obj:
+                if (IsReferenceObject(obj, excludeIds)) return;
                 foreach (var pair in obj)
                 {
                     if (pair.Value is JsonValue value && value.TryGetValue<string>(out var text) && LooksLikeImageUrl(text))
                     {
+                        if (excludeUrls is { Count: > 0 } && excludeUrls.Contains(text, StringComparer.OrdinalIgnoreCase)) continue;
                         var wanted = preferred ? UrlKeys.Contains(pair.Key) : !UrlKeys.Contains(pair.Key);
                         if (wanted && !found.Contains(text)) found.Add(text);
                     }
                     else
                     {
-                        CollectUrls(pair.Value, found, preferred);
+                        CollectUrls(pair.Value, found, preferred, excludeUrls, excludeIds);
                     }
                 }
                 break;
         }
     }
+
+    /// <summary>Objeto que descreve uma das imagens que enviamos (media_id de referencia), e nao o resultado.</summary>
+    private static bool IsReferenceObject(JsonObject obj, IReadOnlyCollection<string>? ids)
+    {
+        if (ids is not { Count: > 0 }) return false;
+        foreach (var key in new[] { "value", "media_id", "id" })
+        {
+            if (obj[key] is JsonValue value && value.TryGetValue<string>(out var text) && ids.Contains(text, StringComparer.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>O objeto mais interno que tem o id pedido (o item do trabalho dentro da lista do MCP).</summary>
+    public static JsonNode? FindNodeWithId(JsonNode? node, string id)
+    {
+        if (node is JsonArray array)
+        {
+            foreach (var item in array)
+            {
+                var found = FindNodeWithId(item, id);
+                if (found is not null) return found;
+            }
+            return null;
+        }
+        if (node is not JsonObject obj) return null;
+        if (obj["id"] is JsonValue value && value.TryGetValue<string>(out var text) && string.Equals(text, id, StringComparison.OrdinalIgnoreCase)) return obj;
+        foreach (var pair in obj)
+        {
+            var found = FindNodeWithId(pair.Value, id);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    /// <summary>URL de imagem que carrega o id do trabalho no proprio endereco (o padrao dos resultados da Higgsfield).</summary>
+    public static string? FindUrlWithId(JsonNode? node, string id)
+    {
+        switch (node)
+        {
+            case JsonArray array:
+                foreach (var item in array)
+                {
+                    var found = FindUrlWithId(item, id);
+                    if (found is not null) return found;
+                }
+                return null;
+            case JsonObject obj:
+                foreach (var pair in obj)
+                {
+                    if (pair.Value is JsonValue value && value.TryGetValue<string>(out var text) && LooksLikeImageUrl(text) && text.Contains(id, StringComparison.OrdinalIgnoreCase))
+                        return text;
+                    var nested = FindUrlWithId(pair.Value, id);
+                    if (nested is not null) return nested;
+                }
+                return null;
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>Mesma ideia, procurando no texto que o MCP devolve junto do conteudo estruturado.</summary>
+    public static string? FindUrlInTextWithId(string? text, string id)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var separators = new[] { ' ', '\n', '\r', '\t', '(', ')', '\"', '\'', '<', '>', ']', '[' };
+        foreach (var token in text.Split(separators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var candidate = token.TrimEnd('.', ',', ';', ':');
+            if (LooksLikeImageUrl(candidate) && candidate.Contains(id, StringComparison.OrdinalIgnoreCase)) return candidate;
+        }
+        return null;
+    }
+
+    /// <summary>Id do trabalho na raiz da resposta do generate_image (a busca recursiva pode achar um media_id antes).</summary>
+    public static string? FindTopLevelId(JsonNode? node) =>
+        node is JsonObject obj && obj["id"] is JsonValue value && value.TryGetValue<string>(out var id) && !string.IsNullOrWhiteSpace(id) ? id : null;
+
+    private static string Sha256(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
     public static bool LooksLikeImageUrl(string text) =>
         !string.IsNullOrWhiteSpace(text)

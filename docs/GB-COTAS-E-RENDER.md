@@ -19,6 +19,8 @@ A janela é a mesma para os dois plugins. Você escolhe como pagar a IA:
   entra na sua conta em higgsfield.ai (OAuth do servidor MCP, sem chave de API e sem guardar a senha). O token fica
   cifrado neste usuário. Em *Gerar imagens*, escolha **Minha conta Higgsfield (MCP)** e o modelo. Pelo MCP **cada
   imagem desconta créditos**: os modelos de plano ilimitado do site não estão disponíveis por esse caminho.
+  O render espera o trabalho terminar no MCP e confere o que veio: se a Higgsfield devolver uma das imagens de
+  referência em vez do render, o plugin avisa em vez de salvar a imagem errada.
   **Atualizar saldo** mostra os créditos da conta.
 
 Depois, escolha o **modelo de planejamento** (GB Cotas) e **quem gera a imagem** (GB Render): o gateway ou a sua conta

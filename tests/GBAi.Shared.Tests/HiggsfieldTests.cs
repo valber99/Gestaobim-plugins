@@ -235,6 +235,61 @@ public class HiggsfieldParseTests
         Assert.False(HiggsfieldClient.LooksLikeImageUrl("arquivo.png"));
         Assert.True(HiggsfieldClient.LooksLikeImageUrl("https://cdn.higgsfield.ai/a.png"));
     }
+
+    // O generate_image devolve as imagens de referencia junto com o id do trabalho; sem filtrar, o render
+    // terminava salvando o proprio clay que enviamos (foi o que aconteceu no primeiro teste com a conta).
+    [Fact]
+    public void FindUrlSkipsTheReferenceUrlByAddress()
+    {
+        var node = JsonNode.Parse("""
+            {"id":"job-1","medias":[{"url":"https://cdn.higgsfield.ai/ref/clay.png"}],"url":"https://cdn.higgsfield.ai/gen/1.png"}
+            """);
+        Assert.Equal("https://cdn.higgsfield.ai/gen/1.png", HiggsfieldClient.FindUrl(node, ["https://cdn.higgsfield.ai/ref/clay.png"]));
+    }
+
+    [Fact]
+    public void FindUrlSkipsTheReferenceMediaIds()
+    {
+        var node = JsonNode.Parse("""
+            {"id":"job-1","medias":[{"value":"media-1","role":"image","url":"https://cdn.higgsfield.ai/ref/clay.png"}],"result_url":"https://cdn.higgsfield.ai/gen/1.png"}
+            """);
+        Assert.Equal("https://cdn.higgsfield.ai/gen/1.png", HiggsfieldClient.FindUrl(node, null, ["media-1"]));
+    }
+
+    [Fact]
+    public void FindNodeWithIdKeepsTheJobItemOnly()
+    {
+        var node = JsonNode.Parse("""
+            {"items":[
+              {"id":"job-9","type":"image","status":"completed","url":"https://cdn.higgsfield.ai/gen/9.png",
+               "params":{"prompt":"casa","medias":[{"value":"media-1","role":"image","url":"https://cdn.higgsfield.ai/ref/clay.png"}]}},
+              {"id":"job-8","type":"image","status":"completed","url":"https://cdn.higgsfield.ai/gen/8.png"}]}
+            """);
+        var item = HiggsfieldClient.FindNodeWithId(node, "job-9");
+        Assert.NotNull(item);
+        Assert.Equal("https://cdn.higgsfield.ai/gen/9.png", HiggsfieldClient.FindUrl(item, ["https://cdn.higgsfield.ai/ref/clay.png"], ["media-1"]));
+    }
+
+    // O item do trabalho traz, em "url", a imagem de referencia; a saida de verdade e a que tem o id no nome.
+    [Fact]
+    public void FindUrlWithIdSeparatesTheResultFromTheReference()
+    {
+        var node = JsonNode.Parse("""
+            {"id":"job-9","url":"https://d2.media/ref/clay.png","params":{"medias":[{"url":"https://d2.media/ref/clay.png"}]}}
+            """);
+        Assert.Equal("https://d2.media/ref/clay.png", HiggsfieldClient.FindUrl(node));
+        Assert.Null(HiggsfieldClient.FindUrlWithId(node, "job-9"));
+
+        const string text = "Generated 1 result\n- job-9 ✓ https://cdn.higgsfield.ai/out/hf_1_job-9.png  \"prompt\"";
+        Assert.Equal("https://cdn.higgsfield.ai/out/hf_1_job-9.png", HiggsfieldClient.FindUrlInTextWithId(text, "job-9"));
+    }
+
+    [Fact]
+    public void FindTopLevelIdOnlyReadsTheRoot()
+    {
+        Assert.Equal("job-7", HiggsfieldClient.FindTopLevelId(JsonNode.Parse("""{"id":"job-7","medias":[{"value":"media-1"}]}""")));
+        Assert.Null(HiggsfieldClient.FindTopLevelId(JsonNode.Parse("""{"job":{"id":"job-7"}}""")));
+    }
 }
 
 public class HiggsfieldStoreTests : IDisposable
