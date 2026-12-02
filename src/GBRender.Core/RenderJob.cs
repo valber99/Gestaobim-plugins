@@ -40,12 +40,12 @@ public static class RenderJob
         return 16.0 / 9.0;
     }
 
-    public static RenderPasses BuildPasses(Scene scene, Camera camera, RenderQuality quality, CameraMeta meta, ManifestOptions options)
+    public static RenderPasses BuildPasses(Scene scene, Camera camera, RenderQuality quality, CameraMeta meta, ManifestOptions options, string? targetModel = null)
     {
-        // O modelo de imagem so devolve as proporcoes que a API aceita (1:1, 4:3, 16:9...). Alargar a camera ate a mais proxima
-        // antes de rasterizar e o que mantem camadas, manifesto e render alinhados pixel a pixel; sem isso a edicao por mascara
-        // cai no lugar errado, porque o render volta com outra proporcao.
-        camera = camera.AdjustToAspect(AspectOf(SupportedAspectRatio(camera.Aspect)));
+        // O modelo de imagem so devolve as proporcoes que a API aceita (Gemini: 1:1, 4:3, 16:9, 21:9...; OpenAI: 1:1, 3:2, 2:3).
+        // Alargar a camera ate a mais proxima antes de rasterizar mantem camadas, manifesto, destaque e mascara de edicao
+        // alinhados pixel a pixel com o render devolvido pelo modelo.
+        camera = camera.AdjustToAspect(AspectOf(SupportedAspectRatio(camera.Aspect, targetModel)));
         var (w, h) = Resolution(quality, camera.Aspect);
         var raster = Rasterizer.Render(scene, camera, w, h);
         if (raster.Coverage().Count == 0) throw new InvalidOperationException("Nenhum elemento aparece no enquadramento desta vista.");
@@ -79,7 +79,7 @@ public static class RenderJob
         var report = new RenderReport { Kind = "render", Model = model, Width = passes.Width, Height = passes.Height, ObjectCount = passes.Manifest.ObjectCount };
         AddInputHashes(report, request);
         var timer = Stopwatch.StartNew();
-        var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height));
+        var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height), model);
         var image = await ai.GenerateImageAsync(model, request.Prompt, request.Images, aspect, quality.ToImageSize(), cancel).ConfigureAwait(false);
         report.DurationSeconds = Math.Round(timer.Elapsed.TotalSeconds, 2);
         return Save(image, report, folder, "render", token);
@@ -105,7 +105,7 @@ public static class RenderJob
         var report = new RenderReport { Kind = "edit", Model = model, Width = passes.Width, Height = passes.Height, EditedObject = description, ObjectCount = indexes.Count };
         AddInputHashes(report, request);
         var timer = Stopwatch.StartNew();
-        var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height));
+        var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height), model);
         var image = await ai.GenerateImageAsync(model, request.Prompt, request.Images, aspect, quality.ToImageSize(), cancel).ConfigureAwait(false);
         report.DurationSeconds = Math.Round(timer.Elapsed.TotalSeconds, 2);
 
@@ -150,13 +150,22 @@ public static class RenderJob
         ("21:9", 21.0 / 9.0),
     ];
 
-    /// <summary>Mapeia qualquer proporcao da vista 3D para o aspect_ratio suportado mais proximo na API Gemini.</summary>
-    public static string SupportedAspectRatio(double aspect)
+    private static readonly (string Label, double Ratio)[] OpenAiAspectRatios =
+    [
+        ("1:1", 1.0),
+        ("2:3", 2.0 / 3.0),
+        ("3:2", 3.0 / 2.0),
+    ];
+
+    /// <summary>Mapeia qualquer proporcao da vista 3D para o aspect_ratio suportado mais proximo pelo modelo escolhido.</summary>
+    public static string SupportedAspectRatio(double aspect, string? model = null)
     {
-        if (double.IsNaN(aspect) || double.IsInfinity(aspect) || aspect <= 0) return "16:9";
-        var best = GeminiAspectRatios[0];
+        var isOpenAi = !string.IsNullOrWhiteSpace(model) && AiClient.IsOpenAiImageModel(model);
+        if (double.IsNaN(aspect) || double.IsInfinity(aspect) || aspect <= 0) return isOpenAi ? "3:2" : "16:9";
+        var candidates = isOpenAi ? OpenAiAspectRatios : GeminiAspectRatios;
+        var best = candidates[0];
         var bestDist = double.PositiveInfinity;
-        foreach (var item in GeminiAspectRatios)
+        foreach (var item in candidates)
         {
             var dist = Math.Abs(Math.Log(aspect / item.Ratio));
             if (dist < bestDist) { bestDist = dist; best = item; }

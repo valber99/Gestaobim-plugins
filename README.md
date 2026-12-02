@@ -151,6 +151,14 @@ Contribuições são muito bem-vindas! Leia o guia em [`CONTRIBUTING.md`](CONTRI
 [Issue](https://github.com/valber99/Gestaobim-plugins/issues) para bugs/melhorias ou participe das
 [Discussions](https://github.com/valber99/Gestaobim-plugins/discussions) para dúvidas e ideias.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers and reviewers:** Valber Mota da Costa ([@valber99](https://github.com/valber99))
+- **Approvers:** Valber Mota da Costa ([@valber99](https://github.com/valber99))
+- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. Optional online features (downloading `.rfa` files via `cadastro.gestaobim.com`, optional AI providers configured by the user in *Configurar IA*, and checking GitHub Releases for updates) run only upon explicit user configuration or action. See also [gestaobim.com/privacidade](https://gestaobim.com/privacidade).
+
 ## Licença
 
 [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).

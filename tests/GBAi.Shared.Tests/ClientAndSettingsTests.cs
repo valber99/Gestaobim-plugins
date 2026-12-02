@@ -175,6 +175,252 @@ public class AiClientTests
         Assert.Equal("dall-e-3", AiSettings.PickModel(["dall-e-3"], image: true));
         Assert.Equal("", AiSettings.PickModel(["dall-e-3", "imagen-3.0"], image: false));
     }
+
+    [Fact]
+    public async Task ListModelInfosParsesOwnedByMetadata()
+    {
+        using var fake = new FakeGateway
+        {
+            Responder = (_, _) => (200, """{"object":"list","data":[{"id":"gemini-2.5-flash-image","owned_by":"google"},{"id":"gpt-image-2","owned_by":"openai"}]}"""),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var infos = await client.ListModelInfosAsync();
+        Assert.Equal(2, infos.Count);
+        Assert.Equal("gemini-2.5-flash-image", infos[0].Id);
+        Assert.Equal("google", infos[0].OwnedBy);
+        Assert.Equal("gpt-image-2", infos[1].Id);
+        Assert.Equal("openai", infos[1].OwnedBy);
+    }
+
+    [Fact]
+    public async Task OpenAiImageGenerationPassesQualityAndDetectsMime()
+    {
+        var jpeg = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2 };
+        using var fake = new FakeGateway
+        {
+            Responder = (_, _) => (200, """{"data":[{"b64_json":"DATA"}]}""".Replace("DATA", Convert.ToBase64String(jpeg))),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var result = await client.GenerateImageAsync("gpt-image-1", "casa moderna", [], "16:9", "4K");
+        Assert.Equal("image/jpeg", result.MimeType);
+        var sent = JsonNode.Parse(fake.Requests[0].Body)!;
+        Assert.Equal("high", sent["quality"]!.GetValue<string>());
+
+        var webp = new byte[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F', 0, 0, 0, 0, (byte)'W', (byte)'E', (byte)'B', (byte)'P' };
+        Assert.Equal("image/webp", AiClient.DetectImageMime(webp));
+        Assert.Equal("image/png", AiClient.DetectImageMime([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]));
+    }
+
+    [Fact]
+    public async Task OpenAiDalle3WithReferenceImagesFailsBeforeCallingGateway()
+    {
+        using var fake = new FakeGateway { Responder = (_, _) => (200, "{}") };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var ex = await Assert.ThrowsAsync<AiException>(() =>
+            client.GenerateImageAsync("dall-e-3", "render", [new ImagePart("0 clay", "image/png", [1, 2, 3])], "16:9", "2K"));
+        Assert.Contains("dall-e-3", ex.Message);
+        Assert.Empty(fake.Requests);
+    }
+
+    [Fact]
+    public async Task OpenAiDalle2WithReferenceImagesUsesSingleImageField()
+    {
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        using var fake = new FakeGateway
+        {
+            Responder = (_, _) => (200, """{"data":[{"b64_json":"DATA"}]}""".Replace("DATA", Convert.ToBase64String(png))),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var result = await client.GenerateImageAsync("dall-e-2", "render", [new ImagePart("0 clay", "image/png", png)], "16:9", "2K");
+        Assert.Equal("image/png", result.MimeType);
+        Assert.Equal("/v1/images/edits", fake.Requests[0].Path);
+        Assert.Contains("name=image;", fake.Requests[0].Body.Replace("\"", ""));
+        Assert.DoesNotContain("image[]", fake.Requests[0].Body);
+    }
+
+    [Fact]
+    public void DescribeErrorExplainsCommonGatewayFailures()
+    {
+        var authNotFound = AiClient.DescribeError(new AiException("O gateway respondeu 503: auth_not_found: no auth available (providers=codex, model=gpt-image-2)", 503));
+        Assert.Contains("chave de API da OpenAI", authNotFound);
+        Assert.Contains("Gemini", authNotFound);
+
+        var quota = AiClient.DescribeError(new AiException("O gateway respondeu 429: RESOURCE_EXHAUSTED", 429));
+        Assert.Contains("cota esgotada", quota);
+
+        var unauth = AiClient.DescribeError(new AiException("O gateway respondeu 401: Unauthorized", 401));
+        Assert.Contains("autenticação", unauth);
+
+        var notFound = AiClient.DescribeError(new AiException("O gateway respondeu 404: model_not_found", 404));
+        Assert.Contains("não está disponível", notFound);
+    }
+
+    [Fact]
+    public void ImageModelWarningCatchesInvalidOrIncompatibleModels()
+    {
+        Assert.Null(AiSettings.ImageModelWarning("", ["gemini-2.5-flash-image"], hasOpenAiKey: false));
+        Assert.Null(AiSettings.ImageModelWarning("gemini-2.5-flash-image", ["gemini-2.5-flash-image"], hasOpenAiKey: false));
+        Assert.Contains("texto", AiSettings.ImageModelWarning("gpt-5", ["gpt-5"], hasOpenAiKey: true)!);
+        Assert.Contains("texto", AiSettings.ImageModelWarning("dall-e-3", ["dall-e-3"], hasOpenAiKey: true)!);
+        Assert.Contains("OpenAI", AiSettings.ImageModelWarning("gpt-image-2", ["gpt-image-2"], hasOpenAiKey: false)!);
+        Assert.Null(AiSettings.ImageModelWarning("gpt-image-2", ["gpt-image-2"], hasOpenAiKey: true));
+        Assert.Contains("não apareceu", AiSettings.ImageModelWarning("flux-pro", ["gemini-2.5-flash-image"], hasOpenAiKey: false)!);
+    }
+
+    [Fact]
+    public void PickModelSkipsGptImageWithoutOpenAiKeyWhenOtherImageModelExists()
+    {
+        var models = new[] { "gpt-image-2", "flux-pro", "gpt-5" };
+        Assert.Equal("flux-pro", AiSettings.PickModel(models, image: true, hasOpenAiKey: false));
+        Assert.Equal("gpt-image-2", AiSettings.PickModel(["gpt-image-2", "gpt-5"], image: true, hasOpenAiKey: false));
+        Assert.Equal("gemini-2.5-flash-image", AiSettings.PickModel(["gpt-image-2", "gemini-2.5-flash-image"], image: true, hasOpenAiKey: true));
+    }
+
+    [Fact]
+    public async Task RoutedAiGatewayHonorsExplicitChoiceBetweenGatewayAndOpenAiDirect()
+    {
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        using var gatewayFake = new FakeGateway { Responder = (_, _) => (200, """{"data":[{"b64_json":"DATA"}]}""".Replace("DATA", Convert.ToBase64String(png))) };
+        using var openAiFake = new FakeGateway { Responder = (_, _) => (200, """{"data":[{"b64_json":"DATA"}]}""".Replace("DATA", Convert.ToBase64String(png))) };
+        // 1) ImageProvider = "openai": vai direto na API da OpenAI (sem x-goog-api-key)
+        var directSettings = new AiSettings { ImageProvider = "openai", OpenAiImageModel = "gpt-image-2" };
+        directSettings.Keys["codex"] = "sk-openai-direct-key";
+        using (var routed = new RoutedAiGateway(new AiClient(gatewayFake.BaseUrl, Token), directSettings,
+            openAiDirect: key => new AiClient(openAiFake.BaseUrl, key, sendGoogleKeyHeader: false)))
+        {
+            var result = await routed.GenerateImageAsync("gpt-image-2", "render casa", [new ImagePart("0 clay", "image/png", png)], "16:9", "2K");
+            Assert.Equal(png, result.Bytes);
+            Assert.Empty(gatewayFake.Requests);
+            var req = Assert.Single(openAiFake.Requests);
+            Assert.Equal("/v1/images/edits", req.Path);
+            Assert.Equal("Bearer sk-openai-direct-key", req.Auth);
+            Assert.Null(req.GoogKey);
+        }
+
+        // 2) ImageProvider = "" (Gateway local): respeita a escolha e chama o gateway mesmo havendo chave OpenAI
+        var gatewaySettings = new AiSettings { ImageProvider = "" };
+        gatewaySettings.Keys["codex"] = "sk-openai-direct-key";
+        using (var routed = new RoutedAiGateway(new AiClient(gatewayFake.BaseUrl, Token), gatewaySettings,
+            openAiDirect: _ => throw new InvalidOperationException("nao deve chamar direto")))
+        {
+            var result = await routed.GenerateImageAsync("gpt-image-2", "render casa", [new ImagePart("0 clay", "image/png", png)], "16:9", "2K");
+            Assert.Equal(png, result.Bytes);
+            Assert.Single(gatewayFake.Requests);
+        }
+
+        // 3) ImageProvider = "openai" sem chave configurada: erro claro
+        var missingKeySettings = new AiSettings { ImageProvider = "openai" };
+        using (var routed = new RoutedAiGateway(new AiClient(gatewayFake.BaseUrl, Token), missingKeySettings))
+        {
+            var ex = await Assert.ThrowsAsync<AiException>(() =>
+                routed.GenerateImageAsync("gpt-image-2", "render casa", [], "16:9", "2K"));
+            Assert.Contains("chave de API da OpenAI", ex.Message);
+        }
+    }
+
+    [Fact]
+    public void CompactPromptForLimitShrinksHugeManifestKeepingTopObjectsAndUserRequest()
+    {
+        var objects = new JsonArray();
+        for (var i = 0; i < 450; i++)
+        {
+            objects.Add(new JsonObject
+            {
+                ["id"] = $"elem_{i}",
+                ["family_type"] = $"Parede Básica — Alvenaria {i} com acabamento completo",
+                ["material"] = $"Reboco pintado branco gelo fosco camada {i}",
+                ["coverage"] = i == 0 ? 0.35 : 0.001 + (i % 10) * 0.0001,
+                ["element_ids"] = new JsonArray(100000 + i, 200000 + i),
+            });
+        }
+        var manifest = new JsonObject { ["scene_objects"] = objects };
+        var prompt = "Contract rules here.\n\nManifest (JSON):\n" + manifest.ToJsonString() + "\n\nUser request: Render fotorrealista editorial.";
+        Assert.True(prompt.Length > 60000);
+
+        var compacted = AiClient.CompactPromptForLimit(prompt, 30000);
+        Assert.True(compacted.Length <= 30000);
+        Assert.StartsWith("Contract rules here.", compacted);
+        Assert.EndsWith("User request: Render fotorrealista editorial.", compacted);
+        Assert.Contains("\"id\":\"elem_0\"", compacted); // objeto de maior cobertura preservado
+        Assert.Contains("omitted_small_objects", compacted);
+
+        var tiny = AiClient.CompactPromptForLimit(prompt, 950);
+        Assert.True(tiny.Length <= 950);
+        Assert.Contains("Render fotorrealista editorial.", tiny);
+    }
+
+    [Fact]
+    public async Task OpenAiFullRenderOmitsColorIdAndSendsInputFidelityHigh()
+    {
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        using var fake = new FakeGateway
+        {
+            Responder = (_, _) => (200, """{"data":[{"b64_json":"DATA"}]}""".Replace("DATA", Convert.ToBase64String(png))),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token, sendGoogleKeyHeader: false);
+        var manifest = """{"scene_objects":[{"id":"elem_1","mask_color":"#FF00FF","family_type":"Parede","material":"Concreto"}]}""";
+        var prompt = "Contract.\n\nManifest (JSON):\n" + manifest + "\n\nUser request: Luz natural.";
+        var parts = new List<ImagePart>
+        {
+            new("0 clay", "image/png", png),
+            new("1 color_id", "image/png", png),
+            new("2 depth", "image/png", png),
+            new("3 background", "image/png", png),
+            new("4 swatch", "image/png", png),
+        };
+        await client.GenerateImageAsync("gpt-image-2", prompt, parts, "3:2", "2K");
+        var body = fake.Requests[0].Body;
+        Assert.Contains("0 clay.png", body);
+        Assert.Contains("4 swatch.png", body);
+        Assert.DoesNotContain("1 color_id.png", body);
+        Assert.DoesNotContain("2 depth.png", body);
+        Assert.DoesNotContain("3 background.png", body);
+        Assert.Contains("input_fidelity", body);
+        Assert.DoesNotContain("#FF00FF", body);
+    }
+
+    [Fact]
+    public async Task OpenAiMaskedEditConvertsBinaryMaskToAlphaPngMaskField()
+    {
+        // Cria um PNG 2x1 Gray8 valido: pixel 0 = branco (255 = editar -> alpha 0), pixel 1 = preto (0 = manter -> alpha 255)
+        byte[] raw = [0, 255, 0];
+        using var comp = new MemoryStream();
+        using (var z = new System.IO.Compression.ZLibStream(comp, System.IO.Compression.CompressionLevel.Fastest, true)) z.Write(raw, 0, raw.Length);
+        static void WriteChunk(Stream s, string t, byte[] d)
+        {
+            byte[] be(uint v) => [(byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v];
+            s.Write(be((uint)d.Length));
+            var tb = Encoding.ASCII.GetBytes(t); s.Write(tb); s.Write(d);
+            uint crc = 0xFFFFFFFFu;
+            foreach (var b in tb.Concat(d)) { crc ^= b; for (var k = 0; k < 8; k++) crc = (crc & 1) != 0 ? 0xEDB88320u ^ (crc >> 1) : crc >> 1; }
+            s.Write(be(crc ^ 0xFFFFFFFFu));
+        }
+        using var ms = new MemoryStream();
+        ms.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+        WriteChunk(ms, "IHDR", [0, 0, 0, 2, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+        WriteChunk(ms, "IDAT", comp.ToArray());
+        WriteChunk(ms, "IEND", []);
+        var binaryMaskPng = ms.ToArray();
+
+        var alphaPng = AiClient.ConvertBinaryMaskToAlphaPng(binaryMaskPng);
+        Assert.NotNull(alphaPng);
+        Assert.Equal(6, alphaPng![25]); // IHDR colorType == 6 (RGBA)
+
+        using var fake = new FakeGateway
+        {
+            Responder = (_, _) => (200, """{"data":[{"b64_json":"DATA"}]}""".Replace("DATA", Convert.ToBase64String(binaryMaskPng))),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token, sendGoogleKeyHeader: false);
+        await client.GenerateImageAsync("gpt-image-2",
+            "Edit the previous render. Image [1] is a binary mask: white = the region to change (telhado). Change only the white region.",
+            [new ImagePart("0 previous_render", "image/png", binaryMaskPng), new ImagePart("1 edit_mask", "image/png", binaryMaskPng)],
+            "3:2", "2K");
+        var body = fake.Requests[0].Body;
+        Assert.Contains("0 previous_render.png", body);
+        Assert.Contains("mask.png", body);
+        Assert.DoesNotContain("1 edit_mask.png", body);
+        Assert.Contains("transparent region", body);
+    }
 }
 
 [Collection("gbai-env")]

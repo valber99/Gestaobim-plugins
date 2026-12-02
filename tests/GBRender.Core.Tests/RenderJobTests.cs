@@ -204,4 +204,13 @@ public class RenderJobTests : IDisposable
         Assert.Null(edited.Check);
         Assert.True(File.Exists(edited.Render.ImagePath));
     }
+
+    [Fact]
+    public void SupportedAspectRatioUsesOpenAiRatiosForGptImageModels()
+    {
+        Assert.Equal("21:9", RenderJob.SupportedAspectRatio(2.33, "gemini-2.5-flash-image"));
+        Assert.Equal("3:2", RenderJob.SupportedAspectRatio(2.33, "gpt-image-2"));
+        Assert.Equal("2:3", RenderJob.SupportedAspectRatio(0.56, "gpt-image-2"));
+        Assert.Equal("1:1", RenderJob.SupportedAspectRatio(1.0, "gpt-image-2"));
+    }
 }

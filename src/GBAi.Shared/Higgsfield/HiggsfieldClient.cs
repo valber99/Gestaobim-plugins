@@ -491,6 +491,17 @@ public sealed class HiggsfieldClient : IDisposable
         return names.Distinct(StringComparer.OrdinalIgnoreCase).Take(40).ToList();
     }
 
+    private static readonly HashSet<string> NonModelContainerKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "parameters", "params", "inputs", "properties", "schema", "input_schema", "arguments", "options", "fields",
+    };
+
+    private static readonly HashSet<string> KnownParamNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "output_format", "medias", "media", "aspect_ratio", "resolution", "quality", "count", "prompt", "style_id",
+        "enable_image_search", "seed", "width", "height", "negative_prompt", "guidance_scale", "steps",
+    };
+
     private static void CollectModels(JsonNode? node, List<string> names)
     {
         switch (node)
@@ -499,16 +510,30 @@ public sealed class HiggsfieldClient : IDisposable
                 foreach (var item in array) CollectModels(item, names);
                 break;
             case JsonObject obj:
+                var isParamSchema = obj.ContainsKey("enum") || obj.ContainsKey("default") || obj.ContainsKey("required");
                 var serialized = obj.ToJsonString();
-                var isImage = serialized.Contains("image", StringComparison.OrdinalIgnoreCase) && !serialized.Contains("video", StringComparison.OrdinalIgnoreCase);
+                var isImage = !isParamSchema
+                              && serialized.Contains("image", StringComparison.OrdinalIgnoreCase)
+                              && !serialized.Contains("video", StringComparison.OrdinalIgnoreCase);
                 if (isImage)
                 {
                     foreach (var key in new[] { "id", "model", "slug", "name" })
                     {
-                        if (obj[key] is JsonValue value && value.TryGetValue<string>(out var id) && LooksLikeModelId(id)) names.Add(id);
+                        if (obj[key] is JsonValue value
+                            && value.TryGetValue<string>(out var id)
+                            && LooksLikeModelId(id)
+                            && !KnownParamNames.Contains(id))
+                        {
+                            names.Add(id);
+                            break;
+                        }
                     }
                 }
-                foreach (var pair in obj) CollectModels(pair.Value, names);
+                foreach (var pair in obj)
+                {
+                    if (NonModelContainerKeys.Contains(pair.Key)) continue;
+                    CollectModels(pair.Value, names);
+                }
                 break;
         }
     }

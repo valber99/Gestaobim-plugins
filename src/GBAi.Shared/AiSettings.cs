@@ -22,15 +22,34 @@ public sealed class AiSettings
     /// <summary>Modelo que gera imagens. Vazio = escolher um modelo de imagem da lista.</summary>
     public string ImageModel { get; set; } = "";
 
-    /// <summary>Quem gera as imagens: vazio = gateway (chave ou assinatura); "higgsfield" = conta Higgsfield do usuario.</summary>
+    /// <summary>Quem gera as imagens: vazio = gateway (contas OAuth / APIs); "openai" = OpenAI API direta (chave); "higgsfield" = conta Higgsfield.</summary>
     public string ImageProvider { get; set; } = "";
 
     /// <summary>Modelo de imagem da Higgsfield. Vazio = o conector usa o modelo padrao.</summary>
     public string HiggsfieldModel { get; set; } = "";
 
+    /// <summary>Modelo de imagem quando usando a chave da OpenAI diretamente (api.openai.com). Vazio = gpt-image-2.</summary>
+    public string OpenAiImageModel { get; set; } = "";
+
     /// <summary>True quando as imagens saem pela conta Higgsfield conectada por OAuth.</summary>
     [JsonIgnore]
     public bool UsesHiggsfield => string.Equals(ImageProvider, "higgsfield", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True quando as imagens saem direto pela chave de API da OpenAI (api.openai.com).</summary>
+    [JsonIgnore]
+    public bool UsesOpenAiDirect => string.Equals(ImageProvider, "openai", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Modelos de imagem conhecidos da API direta da OpenAI (suportam camadas/edicao).</summary>
+    public static readonly IReadOnlyList<string> KnownOpenAiImageModels =
+        ["gpt-image-2", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini", "dall-e-2"];
+
+    public static string ProviderDisplayName(string id) => id.ToLowerInvariant() switch
+    {
+        "codex" => "OpenAI",
+        "gemini" => "Google Gemini",
+        "claude" => "Anthropic (Claude)",
+        _ => id,
+    };
 
     /// <summary>O usuario ja leu o aviso sobre usar a assinatura (OAuth) em vez de chave de API.</summary>
     public bool OAuthRiskAcknowledged { get; set; }
@@ -131,8 +150,31 @@ public sealed class AiSettings
         || model.Contains("seedream", StringComparison.OrdinalIgnoreCase)
         || model.Contains("hidream", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>True quando o modelo de imagem so gera a partir de texto (nao aceita as camadas de referencia do Revit).</summary>
+    public static bool IsTextToImageOnly(string model) =>
+        model.StartsWith("dall-e-3", StringComparison.OrdinalIgnoreCase)
+        || model.StartsWith("imagen", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Valida o modelo escolhido para o render e devolve um aviso curto (ou null se estiver tudo certo).
+    /// </summary>
+    public static string? ImageModelWarning(string? model, IReadOnlyList<string>? availableModels = null, bool hasOpenAiKey = false)
+    {
+        var chosen = (model ?? "").Trim();
+        if (chosen.Length == 0) return null;
+        if (!IsImageModelName(chosen))
+            return $"\"{chosen}\" é um modelo de texto e não gera imagem. Deixe em automático ou escolha um modelo de imagem.";
+        if (IsTextToImageOnly(chosen))
+            return $"\"{chosen}\" gera imagem só a partir de texto e não aceita as camadas do Revit. Prefira um modelo Gemini de imagem ou a conta Higgsfield.";
+        if (chosen.StartsWith("gpt-image", StringComparison.OrdinalIgnoreCase) && !hasOpenAiKey)
+            return $"\"{chosen}\" exige uma chave de API da OpenAI (contas ChatGPT/Codex por assinatura costumam retornar 503 auth_not_found para imagens). Configure uma chave OpenAI ou escolha um modelo Gemini / Higgsfield.";
+        if (availableModels is { Count: > 0 } && !availableModels.Contains(chosen, StringComparer.OrdinalIgnoreCase))
+            return $"\"{chosen}\" não apareceu nas contas/chaves conectadas agora. Escolha um modelo da lista ou deixe em automático.";
+        return null;
+    }
+
     /// <summary>Escolhe o primeiro modelo adequado quando o usuario nao fixou um.</summary>
-    public static string PickModel(IReadOnlyList<string> models, bool image)
+    public static string PickModel(IReadOnlyList<string> models, bool image, bool hasOpenAiKey = true)
     {
         if (image)
             return models.FirstOrDefault(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase)
@@ -140,6 +182,13 @@ public sealed class AiSettings
                                               && m.Contains("pro", StringComparison.OrdinalIgnoreCase))
                    ?? models.FirstOrDefault(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase)
                                                  && m.Contains("image", StringComparison.OrdinalIgnoreCase))
+                   ?? models.FirstOrDefault(m => IsImageModelName(m)
+                                                 && !IsTextToImageOnly(m)
+                                                 && (hasOpenAiKey || !m.StartsWith("gpt-image", StringComparison.OrdinalIgnoreCase))
+                                                 && m.Contains("pro", StringComparison.OrdinalIgnoreCase))
+                   ?? models.FirstOrDefault(m => IsImageModelName(m)
+                                                 && !IsTextToImageOnly(m)
+                                                 && (hasOpenAiKey || !m.StartsWith("gpt-image", StringComparison.OrdinalIgnoreCase)))
                    ?? models.FirstOrDefault(m => IsImageModelName(m)
                                                  && m.Contains("pro", StringComparison.OrdinalIgnoreCase))
                    ?? models.FirstOrDefault(IsImageModelName)

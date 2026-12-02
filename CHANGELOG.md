@@ -5,6 +5,22 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## 0.5.9 — GB Render (OpenAI direta, fidelidade de render/edição, nova UI e ponte MCP)
+
+### Adicionado
+- **Seletor explícito de provedor e modelo no GB Render**: escolha direta na janela do render entre *Gateway local (Contas OAuth)*, *OpenAI API direta (Chave API)* e *Higgsfield (MCP)*, com consulta ao vivo dos modelos disponíveis na conta OpenAI (`GET /v1/models`), botão de atualizar e avisos claros para modelos texto→imagem.
+- **Nova janela *Configurar IA* em abas**: separação em *Contas e APIs* e *Modelos e Privacidade*, com resumo de conexões ativas no topo e aviso contextual quando há tanto conta ChatGPT Codex (OAuth) quanto chave OpenAI API configuradas.
+- **Pré-visualização por camadas no GB Render**: alternância entre *Render final*, *Clay*, *Color-ID*, *Profundidade* e *Fundo*, com opção de destacar o objeto selecionado.
+- **Ponte MCP opcional para o GB Render** (`tools/gbrender-mcp/`): servidor stdio (Python, sem dependências) + ponte HTTP local opt-in (`GB_RENDER_MCP=1`) com token aleatório para automatizar extração, render, edição localizada e seleção no 3D.
+
+### Corrigido
+- **OpenAI API direta (`/v1/images/edits`)**: eliminou o erro `503 auth_not_found` do gateway local ao rotear a chave OpenAI diretamente para `api.openai.com` quando selecionado; removeu o cabeçalho `x-goog-api-key` indevido e passou a identificar a OpenAI nas mensagens de erro.
+- **Fidelidade geométrica e edição localizada no OpenAI**: parou de enviar `color_id`/`depth`/`background` em `image[]` (que causava paredes coloridas), ajustou as proporções dos passes para `3:2`, `2:3` e `1:1` nos modelos `gpt-image-*`, passou a converter a máscara binária em PNG RGBA oficial no campo `mask` e compacta automaticamente prompts acima do limite de 32.000 caracteres.
+- **Compatibilidade com novos modelos OpenAI (`gpt-image-2.6-flare` / `sunburst`)**: retry automático sem parâmetros não suportados (`input_fidelity`/`quality`) quando a API retorna HTTP 400.
+- **Catálogo de modelos Higgsfield (MCP)**: parou de listar parâmetros de schema (`output_format`, `medias`, `style_id`, `enable_image_search`) como se fossem modelos no seletor.
+- **Janela do GB Render**: corrigiu corte horizontal de controles, restauração do placeholder ao sair do campo, limpeza do status "gerando…" em caso de erro/cancelamento e sincronização das configurações ao fechar *Configurar IA*.
+
+
 ## 0.5.8 — Conta Higgsfield (MCP)
 
 ### Adicionado

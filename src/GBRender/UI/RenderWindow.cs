@@ -5,6 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Gestaobim.Ai;
+using Gestaobim.Ai.Higgsfield;
 using Gestaobim.Ai.Revit;
 using Gestaobim.Render.Core;
 using Gestaobim.Render.Revit;
@@ -12,12 +13,18 @@ using Gestaobim.Render.Revit;
 namespace Gestaobim.Render.UI;
 
 /// <summary>
-/// Janela do GB Render: controles a esquerda, preview da imagem a direita, cancelamento seguro ao fechar,
-/// geracao de camadas (sem IA), render com IA e edicao localizada de objeto.
+/// Janela do GB Render: selecao rapida de provedor/modelo e configuracoes a esquerda, preview interativo com troca de
+/// camadas a direita, cancelamento seguro ao fechar, geracao de camadas (sem IA), render com IA e edicao localizada.
 /// </summary>
 public static class RenderWindow
 {
     public const string Title = "GB Render";
+
+    private const string AutoModelLabel = "(automático)";
+    private const string ProviderGatewayLabel = "Gateway local (Contas OAuth)";
+    private const string ProviderOpenAiLabel = "OpenAI API direta (Chave API)";
+    private const string ProviderHiggsfieldLabel = "Higgsfield (MCP)";
+    private const string EditPlaceholder = "Ex.: trocar o revestimento por madeira ripada clara";
 
     /// <summary>Ids de elementos de vinculo chegam deslocados em 10^10 e nao existem no documento hospedeiro.</summary>
     private const long LinkOffset = 10_000_000_000L;
@@ -40,9 +47,14 @@ public static class RenderWindow
         // Nao e "using": a janela agora e modeless e o CTS vive ate ela fechar (o Closed descarta).
         var windowCts = new CancellationTokenSource();
         var closed = false;
+        var gatewayModelInfos = new List<ModelInfo>();
+        var gatewayModelIds = new List<string>();
+        var openAiLiveModels = new List<string>(AiSettings.KnownOpenAiImageModels);
+        var higgsfieldModels = new List<string>(HiggsfieldClient.KnownImageModels);
+        var suppressModelEvents = false;
 
         // ---- Coluna esquerda: controles em cards
-        var leftStack = new StackPanel { Margin = new Thickness(16, 14, 10, 14) };
+        var leftStack = new StackPanel { Margin = new Thickness(14, 12, 10, 12) };
 
         foreach (var warning in scene.Warnings)
         {
@@ -58,9 +70,64 @@ public static class RenderWindow
 
         // Card 1: Configuracao do render
         var cfgPanel = new StackPanel();
+
+        // -- Secao de Provedor e Modelo direto na janela do Render
+        var aiRow1 = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var provLbl = new TextBlock { Text = "Provedor:", VerticalAlignment = VerticalAlignment.Center, Foreground = AiUi.TitleFg, Width = 66 };
+        var configButton = AiUi.SecondaryButton("Configurar IA…");
+        configButton.Padding = new Thickness(10, 4, 10, 4);
+        configButton.Margin = new Thickness(6, 0, 0, 0);
+        var refreshModelsButton = AiUi.SecondaryButton("↻");
+        refreshModelsButton.Padding = new Thickness(8, 4, 8, 4);
+        refreshModelsButton.Margin = new Thickness(6, 0, 0, 0);
+        refreshModelsButton.ToolTip = "Recarregar lista de modelos disponíveis nas contas e chaves configuradas";
+        var providerBox = new ComboBox { Padding = new Thickness(6, 4, 6, 4) };
+        providerBox.Items.Add(ProviderGatewayLabel);
+        providerBox.Items.Add(ProviderOpenAiLabel);
+        providerBox.Items.Add(ProviderHiggsfieldLabel);
+        providerBox.SelectedIndex = settings.UsesHiggsfield ? 2 : settings.UsesOpenAiDirect ? 1 : 0;
+        DockPanel.SetDock(provLbl, Dock.Left);
+        DockPanel.SetDock(configButton, Dock.Right);
+        DockPanel.SetDock(refreshModelsButton, Dock.Right);
+        aiRow1.Children.Add(provLbl);
+        aiRow1.Children.Add(configButton);
+        aiRow1.Children.Add(refreshModelsButton);
+        aiRow1.Children.Add(providerBox);
+        cfgPanel.Children.Add(aiRow1);
+
+        var aiRow2 = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+        var modelLbl = new TextBlock { Text = "Modelo:", VerticalAlignment = VerticalAlignment.Center, Foreground = AiUi.TitleFg, Width = 66 };
+        var modelBox = new ComboBox { IsEditable = true, Padding = new Thickness(6, 4, 6, 4) };
+        DockPanel.SetDock(modelLbl, Dock.Left);
+        aiRow2.Children.Add(modelLbl);
+        aiRow2.Children.Add(modelBox);
+        cfgPanel.Children.Add(aiRow2);
+
+        var modelWarn = new TextBlock
+        {
+            Foreground = AiUi.WarnFg,
+            Background = AiUi.WarnBg,
+            Padding = new Thickness(8, 5, 8, 5),
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Visibility = Visibility.Collapsed,
+            Margin = new Thickness(0, 2, 0, 6),
+        };
+        cfgPanel.Children.Add(modelWarn);
+
+        var aiStatusHint = new TextBlock
+        {
+            Foreground = AiUi.MutedFg,
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8),
+        };
+        cfgPanel.Children.Add(aiStatusHint);
+
+        // -- Qualidade e proporcao
         var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var qualLbl = new TextBlock { Text = "Qualidade:", VerticalAlignment = VerticalAlignment.Center, Foreground = AiUi.TitleFg, Margin = new Thickness(0, 0, 8, 0) };
-        var quality = new ComboBox { SelectedIndex = 1, Width = 170, Padding = new Thickness(6, 4, 6, 4) };
+        var qualLbl = new TextBlock { Text = "Qualidade:", VerticalAlignment = VerticalAlignment.Center, Foreground = AiUi.TitleFg, Width = 66 };
+        var quality = new ComboBox { SelectedIndex = 1, Width = 155, Padding = new Thickness(6, 4, 6, 4) };
         quality.Items.Add("Rascunho (1K)");
         quality.Items.Add("Padrão (2K)");
         quality.Items.Add("Alta (4K)");
@@ -86,13 +153,14 @@ public static class RenderWindow
             Text = "Render fotorrealista editorial, luz natural rasante.",
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            Height = 58,
+            Height = 52,
             Padding = new Thickness(6),
             BorderBrush = AiUi.SecondaryBorder,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
         cfgPanel.Children.Add(prompt);
 
-        cfgPanel.Children.Add(new TextBlock { Text = "Fundo (céu e entorno)", Foreground = AiUi.TitleFg, FontSize = 12.5, Margin = new Thickness(0, 8, 0, 3) });
+        cfgPanel.Children.Add(new TextBlock { Text = "Fundo (céu e entorno)", Foreground = AiUi.TitleFg, FontSize = 12.5, Margin = new Thickness(0, 7, 0, 3) });
         var environment = new TextBox
         {
             Text = "",
@@ -102,19 +170,26 @@ public static class RenderWindow
         };
         cfgPanel.Children.Add(environment);
 
-        // Texto em TextBlock com quebra: o rotulo e longo e a coluna e estreita (antes ele era cortado no meio).
         var replaceBackground = new CheckBox
         {
             Content = new TextBlock { Text = "Trocar o céu e o entorno visto pelas janelas (o resto da cena não muda)", TextWrapping = TextWrapping.Wrap },
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             IsChecked = true,
             Margin = new Thickness(0, 7, 0, 0),
             Foreground = AiUi.TitleFg,
         };
-        var strip = new CheckBox { Content = "Não enviar fabricante e modelo das famílias", IsChecked = settings.StripManufacturers, Margin = new Thickness(0, 4, 0, 0), Foreground = AiUi.TitleFg };
+        var strip = new CheckBox
+        {
+            Content = new TextBlock { Text = "Não enviar fabricante e modelo das famílias", TextWrapping = TextWrapping.Wrap },
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsChecked = settings.StripManufacturers,
+            Margin = new Thickness(0, 4, 0, 0),
+            Foreground = AiUi.TitleFg,
+        };
         cfgPanel.Children.Add(replaceBackground);
         cfgPanel.Children.Add(strip);
 
-        cfgPanel.Children.Add(new TextBlock { Text = "Pasta de saída", Foreground = AiUi.TitleFg, FontSize = 12.5, Margin = new Thickness(0, 10, 0, 3) });
+        cfgPanel.Children.Add(new TextBlock { Text = "Pasta de saída", Foreground = AiUi.TitleFg, FontSize = 12.5, Margin = new Thickness(0, 8, 0, 3) });
         var folder = new TextBox
         {
             Text = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "GestaoBIM", "Render", Sanitize($"{projectName}-{scene.ViewName}-{DateTime.Now:yyyyMMdd-HHmm}")),
@@ -132,15 +207,13 @@ public static class RenderWindow
         cfgPanel.Children.Add(folderRow);
 
         var renderButton = AiUi.PrimaryButton("Gerar render com IA", isDefault: true);
-        renderButton.Margin = new Thickness(0, 0, 8, 0);
+        renderButton.Margin = new Thickness(0, 0, 8, 4);
         var layersButton = AiUi.SecondaryButton("Só as camadas (sem IA)");
         layersButton.ToolTip = "Grava clay, color-ID, profundidade, fundo e o manifesto BIM na pasta, sem chamar a IA. Serve para conferir o enquadramento e para retocar em outro programa.";
-        layersButton.Margin = new Thickness(0, 0, 8, 0);
-        var configButton = AiUi.SecondaryButton("Configurar IA…");
-        var actions = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
+        layersButton.Margin = new Thickness(0, 0, 0, 4);
+        var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         actions.Children.Add(renderButton);
         actions.Children.Add(layersButton);
-        actions.Children.Add(configButton);
         cfgPanel.Children.Add(actions);
 
         var (statusBox, statusText, statusBar) = AiUi.StatusBanner();
@@ -151,13 +224,22 @@ public static class RenderWindow
         // Card 2: Edicao localizada
         var editPanel = new StackPanel();
         var objects = new ComboBox { IsEnabled = false, Padding = new Thickness(6, 4, 6, 4) };
+        var showButton = AiUi.SecondaryButton("Mostrar no 3D");
+        showButton.IsEnabled = false;
+        showButton.Margin = new Thickness(6, 0, 0, 0);
+        showButton.ToolTip = "Seleciona e enquadra estes elementos na vista 3D do Revit, sem sair do GB Render.";
+        var objectRow = new DockPanel();
+        DockPanel.SetDock(showButton, Dock.Right);
+        objectRow.Children.Add(showButton);
+        objectRow.Children.Add(objects);
+
         var instruction = new TextBox
         {
             Padding = new Thickness(6, 4, 6, 4),
             BorderBrush = AiUi.SecondaryBorder,
             IsEnabled = false,
             Margin = new Thickness(0, 6, 0, 0),
-            Text = "Ex.: trocar o revestimento por madeira ripada clara",
+            Text = EditPlaceholder,
             Foreground = AiUi.MutedFg,
             ToolTip = "Descreva só o que muda nesse objeto: o resto da imagem fica protegido pela máscara.",
         };
@@ -169,28 +251,53 @@ public static class RenderWindow
             instruction.Text = "";
             instruction.Foreground = AiUi.TitleFg;
         };
+        instruction.LostFocus += (_, _) =>
+        {
+            if (placeholderOn || !string.IsNullOrWhiteSpace(instruction.Text)) return;
+            placeholderOn = true;
+            instruction.Text = EditPlaceholder;
+            instruction.Foreground = AiUi.MutedFg;
+        };
         string InstructionText() => placeholderOn ? "" : instruction.Text.Trim();
         var editButton = AiUi.SecondaryButton("Editar objeto selecionado");
         editButton.IsEnabled = false;
         editButton.HorizontalAlignment = HorizontalAlignment.Left;
         editButton.Margin = new Thickness(0, 8, 0, 0);
-        editPanel.Children.Add(objects);
-        var showButton = AiUi.SecondaryButton("Mostrar no 3D");
-        showButton.IsEnabled = false;
-        showButton.Margin = new Thickness(0, 6, 0, 0);
-        showButton.HorizontalAlignment = HorizontalAlignment.Left;
-        showButton.ToolTip = "Seleciona e enquadra estes elementos na vista 3D do Revit, sem sair do GB Render.";
-        editPanel.Children.Add(showButton);
+        editPanel.Children.Add(objectRow);
         editPanel.Children.Add(instruction);
         editPanel.Children.Add(editButton);
-        editPanel.Children.Add(AiUi.Note("Disponível após o primeiro render. Só a região do objeto (máscara Color-ID) pode mudar; o plugin confere isso."));
+        editPanel.Children.Add(AiUi.Note("Após gerar camadas ou render, você pode localizar objetos no 3D. A edição por máscara fica disponível após o primeiro render."));
         leftStack.Children.Add(AiUi.Card("Editar um objeto do render", editPanel, new Thickness(0)));
 
-        // ---- Coluna direita: Preview
+        // ---- Coluna direita: Preview com troca de camadas e metadados
+        var layerViewBox = new ComboBox { Width = 148, Padding = new Thickness(6, 3, 6, 3), IsEnabled = false };
+        layerViewBox.Items.Add("Render final");
+        layerViewBox.Items.Add("Clay (geometria)");
+        layerViewBox.Items.Add("Color-ID (objetos)");
+        layerViewBox.Items.Add("Profundidade");
+        layerViewBox.Items.Add("Fundo (máscara)");
+        layerViewBox.SelectedIndex = 0;
+
+        var previewMeta = new TextBlock
+        {
+            Foreground = AiUi.MutedFg,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var previewTopBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var layerLbl = new TextBlock { Text = "Camada:", VerticalAlignment = VerticalAlignment.Center, Foreground = AiUi.TitleFg, FontSize = 12, Margin = new Thickness(0, 0, 6, 0) };
+        DockPanel.SetDock(layerLbl, Dock.Left);
+        DockPanel.SetDock(layerViewBox, Dock.Left);
+        previewTopBar.Children.Add(layerLbl);
+        previewTopBar.Children.Add(layerViewBox);
+        previewTopBar.Children.Add(previewMeta);
+
         var previewImage = new Image { Stretch = Stretch.Uniform };
         var previewPlaceholder = new TextBlock
         {
-            Text = "A pré-visualização do render\n(ou da camada clay)\naparecerá aqui.",
+            Text = "A pré-visualização do render\n(ou das camadas extraídas)\naparecerá aqui.",
             Foreground = AiUi.MutedFg,
             TextAlignment = TextAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -205,12 +312,29 @@ public static class RenderWindow
         openImage.IsEnabled = false;
         openImage.Margin = new Thickness(0, 0, 8, 0);
         var openFolder = AiUi.SecondaryButton("Abrir pasta");
-        var previewBtns = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 10, 0, 0) };
-        previewBtns.Children.Add(openImage);
-        previewBtns.Children.Add(openFolder);
+        openFolder.Margin = new Thickness(0, 0, 12, 0);
+        var highlightToggle = new CheckBox
+        {
+            Content = "Destacar objeto selecionado",
+            IsChecked = true,
+            IsEnabled = false,
+            VerticalAlignment = VerticalAlignment.Center,
+            Foreground = AiUi.TitleFg,
+            FontSize = 12,
+        };
+        var previewBtns = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var leftPreviewBtns = new StackPanel { Orientation = Orientation.Horizontal };
+        leftPreviewBtns.Children.Add(openImage);
+        leftPreviewBtns.Children.Add(openFolder);
+        DockPanel.SetDock(leftPreviewBtns, Dock.Left);
+        DockPanel.SetDock(highlightToggle, Dock.Right);
+        previewBtns.Children.Add(leftPreviewBtns);
+        previewBtns.Children.Add(highlightToggle);
 
         var previewStack = new DockPanel();
+        DockPanel.SetDock(previewTopBar, Dock.Top);
         DockPanel.SetDock(previewBtns, Dock.Bottom);
+        previewStack.Children.Add(previewTopBar);
         previewStack.Children.Add(previewBtns);
         previewStack.Children.Add(new Border
         {
@@ -219,14 +343,18 @@ public static class RenderWindow
             CornerRadius = new CornerRadius(4),
             Child = previewHost,
         });
-        var rightCard = AiUi.Card("Pré-visualização", previewStack, new Thickness(6, 14, 16, 14));
+        var rightCard = AiUi.Card("Pré-visualização", previewStack, new Thickness(6, 12, 14, 12));
 
         // Grid 2 colunas
         var bodyGrid = new Grid();
-        // A esquerda tem largura fixa: a previa fica com todo o espaco que sobra, em vez de sobrar area vazia.
-        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(478), MinWidth = 440 });
-        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 320 });
-        var leftScroll = new ScrollViewer { Content = leftStack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(492), MinWidth = 450 });
+        bodyGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 340 });
+        var leftScroll = new ScrollViewer
+        {
+            Content = leftStack,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
         Grid.SetColumn(leftScroll, 0);
         Grid.SetColumn(rightCard, 1);
         bodyGrid.Children.Add(leftScroll);
@@ -237,7 +365,7 @@ public static class RenderWindow
         cancelButton.Width = 100;
         cancelButton.IsEnabled = false;
         cancelButton.Margin = new Thickness(0, 0, 8, 0);
-        cancelButton.ToolTip = "Interrompe o render em andamento e mantem a janela aberta.";
+        cancelButton.ToolTip = "Interrompe o render em andamento e mantém a janela aberta.";
         var close = AiUi.SecondaryButton("Fechar");
         close.Width = 96;
         var footerButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
@@ -266,13 +394,11 @@ public static class RenderWindow
         {
             Title = $"GB Render — {projectName}",
             Content = mainDock,
-            Width = 1180,
-            Height = 800,
-            MinWidth = 900,
-            MinHeight = 580,
+            Width = 1220,
+            Height = 820,
+            MinWidth = 940,
+            MinHeight = 600,
             ResizeMode = ResizeMode.CanResizeWithGrip,
-            // Com botao proprio na barra de tarefas, minimizar minimiza SO esta janela. Sem isso, o Windows trata o minimizar
-            // como sendo do grupo da barra de tarefas do dono (o Revit) e minimiza o Revit inteiro.
             ShowInTaskbar = true,
             WindowStartupLocation = WindowStartupLocation.CenterScreen,
             FontFamily = new FontFamily("Segoe UI"),
@@ -280,6 +406,305 @@ public static class RenderWindow
             Background = AiUi.WindowBg,
         };
         Dialogs.Attach(window);
+
+        RenderPasses? passes = null;
+        RenderQuality? passesQuality = null;
+        GeneratedRender? lastRender = null;
+        string? previewPath = null;
+        byte[]? previewBytes = null;
+        var busy = false;
+
+        CancellationTokenSource? runCts = null;
+        var userCancelled = false;
+
+        bool IsOpenAiDirectSelected() => providerBox.SelectedIndex == 1;
+        bool IsHiggsfieldSelected() => providerBox.SelectedIndex == 2;
+        string SelectedProviderValue() => IsHiggsfieldSelected() ? "higgsfield" : IsOpenAiDirectSelected() ? "openai" : "";
+        string SelectedModelValue()
+        {
+            var text = modelBox.Text.Trim();
+            return text == AutoModelLabel ? "" : text;
+        }
+        string? ActiveTargetModelForAspect()
+        {
+            var chosen = SelectedModelValue();
+            if (chosen.Length > 0) return chosen;
+            return IsOpenAiDirectSelected() ? "gpt-image-2" : null;
+        }
+        void UpdateRatioDisplay()
+        {
+            ratioText.Text = $"Proporção {RenderJob.SupportedAspectRatio(scene.Camera.Aspect, ActiveTargetModelForAspect())}";
+        }
+
+        void UpdateModelWarning()
+        {
+            if (IsHiggsfieldSelected())
+            {
+                if (!HiggsfieldAuth.IsConnected)
+                {
+                    modelWarn.Text = "Atenção: nenhuma conta Higgsfield conectada. Clique em \"Configurar IA…\" para conectar ou mude o provedor acima.";
+                    modelWarn.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    modelWarn.Visibility = Visibility.Collapsed;
+                }
+                return;
+            }
+            if (IsOpenAiDirectSelected())
+            {
+                if (!settings.HasKey("codex"))
+                {
+                    modelWarn.Text = "Atenção: nenhuma chave de API da OpenAI configurada. Abra \"Configurar IA…\" > \"Contas e APIs\" ou troque o provedor acima.";
+                    modelWarn.Visibility = Visibility.Visible;
+                    return;
+                }
+                var chosenOa = SelectedModelValue();
+                if (chosenOa.Length > 0 && chosenOa.StartsWith("dall-e-3", StringComparison.OrdinalIgnoreCase))
+                {
+                    modelWarn.Text = "Atenção: dall-e-3 não aceita as camadas do Revit. Escolha gpt-image-2 ou gpt-image-1.";
+                    modelWarn.Visibility = Visibility.Visible;
+                    return;
+                }
+                modelWarn.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var chosen = SelectedModelValue();
+            if (chosen.Length == 0)
+            {
+                if (gatewayModelIds.Count > 0 && !gatewayModelIds.Any(AiUi.LooksLikeImageModel))
+                {
+                    modelWarn.Text = "Atenção: nenhum modelo de imagem apareceu nas contas do gateway. Conecte Antigravity/Gemini ou troque o provedor para OpenAI API direta / Higgsfield.";
+                    modelWarn.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    modelWarn.Visibility = Visibility.Collapsed;
+                }
+                return;
+            }
+            if (chosen.StartsWith("gpt-image", StringComparison.OrdinalIgnoreCase) && settings.HasKey("codex"))
+            {
+                modelWarn.Text = $"Dica: para \"{chosen}\" com a sua chave OpenAI, troque o Provedor acima para \"OpenAI API direta (Chave API)\" (o Gateway OAuth/Codex costuma recusar gpt-image com 503).";
+                modelWarn.Visibility = Visibility.Visible;
+                return;
+            }
+            var warning = AiSettings.ImageModelWarning(chosen, gatewayModelIds.Count > 0 ? gatewayModelIds : null, hasOpenAiKey: false);
+            if (warning is not null)
+            {
+                modelWarn.Text = "Atenção: " + warning;
+                modelWarn.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                modelWarn.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        void RefreshModelDropdown(string? preferredModel = null)
+        {
+            suppressModelEvents = true;
+            try
+            {
+                modelBox.Items.Clear();
+                modelBox.Items.Add(AutoModelLabel);
+                if (IsHiggsfieldSelected())
+                {
+                    foreach (var m in higgsfieldModels) modelBox.Items.Add(m);
+                    var desired = preferredModel ?? settings.HiggsfieldModel;
+                    modelBox.Text = string.IsNullOrWhiteSpace(desired) ? AutoModelLabel : desired;
+                    var session = HiggsfieldAuth.Current;
+                    aiStatusHint.Text = session is { HasTokens: true }
+                        ? $"Higgsfield conectada ({session.Label}) · {higgsfieldModels.Count} modelos disponíveis"
+                        : "Higgsfield não conectada · abra \"Configurar IA…\" para fazer login";
+                }
+                else if (IsOpenAiDirectSelected())
+                {
+                    foreach (var m in openAiLiveModels) modelBox.Items.Add(m);
+                    var desired = preferredModel ?? settings.OpenAiImageModel;
+                    modelBox.Text = string.IsNullOrWhiteSpace(desired) ? AutoModelLabel : desired;
+                    aiStatusHint.Text = settings.HasKey("codex")
+                        ? $"OpenAI API direta (api.openai.com) · ● chave configurada ({openAiLiveModels.Count} modelo(s))"
+                        : "OpenAI API direta · chave não configurada (abra \"Configurar IA…\")";
+                }
+                else
+                {
+                    var imgModels = gatewayModelIds
+                        .Where(AiUi.LooksLikeImageModel)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderByDescending(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase))
+                        .ThenByDescending(m => !AiSettings.IsTextToImageOnly(m))
+                        .ThenByDescending(m => m.Contains("pro", StringComparison.OrdinalIgnoreCase))
+                        .ThenBy(m => m, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    foreach (var m in imgModels) modelBox.Items.Add(m);
+                    var desired = preferredModel ?? settings.ImageModel;
+                    modelBox.Text = string.IsNullOrWhiteSpace(desired) ? AutoModelLabel : desired;
+                    var oauthCount = OAuthLogin.ConnectedAccounts().Count;
+                    var keyNames = settings.ProviderKeys().Select(k => AiSettings.ProviderDisplayName(k.Provider)).ToList();
+                    var sourceSummary = new List<string>();
+                    if (oauthCount > 0) sourceSummary.Add($"{oauthCount} conta(s) OAuth");
+                    if (keyNames.Count > 0) sourceSummary.Add($"APIs: {string.Join(", ", keyNames)}");
+                    aiStatusHint.Text = gatewayModelIds.Count > 0
+                        ? $"Gateway pronto · {imgModels.Count} modelo(s) de imagem ({string.Join(" · ", sourceSummary)})"
+                        : sourceSummary.Count > 0
+                            ? $"Contas/chaves configuradas ({string.Join(" · ", sourceSummary)}) · clique em ↻ para listar modelos"
+                            : "Nenhuma conta ou chave configurada no gateway · clique em \"Configurar IA…\"";
+                }
+            }
+            finally
+            {
+                suppressModelEvents = false;
+            }
+            UpdateRatioDisplay();
+            UpdateModelWarning();
+        }
+
+        void PersistSelectedAiChoice()
+        {
+            if (suppressModelEvents) return;
+            settings.ImageProvider = SelectedProviderValue();
+            var chosen = SelectedModelValue();
+            if (IsHiggsfieldSelected()) settings.HiggsfieldModel = chosen;
+            else if (IsOpenAiDirectSelected()) settings.OpenAiImageModel = chosen;
+            else settings.ImageModel = chosen;
+            try { settings.Save(); } catch { }
+        }
+
+        async Task LoadAvailableModelsAsync(bool showFeedback = false)
+        {
+            if (closed) return;
+            refreshModelsButton.IsEnabled = false;
+            if (showFeedback)
+                AiUi.SetStatus(statusBox, statusText, statusBar, "Atualizando lista de modelos disponíveis…", StatusKind.Info, busy: true);
+            else
+                aiStatusHint.Text = "Consultando modelos disponíveis nas contas e chaves…";
+            try
+            {
+                settings = AiSettings.Load();
+                if (OAuthLogin.ConnectedAccounts().Count > 0 || settings.ProviderKeys().Count > 0)
+                {
+                    var endpoint = await GatewayHost.EnsureStartedAsync(settings.ProviderKeys(), windowCts.Token);
+                    using var client = new AiClient(endpoint);
+                    var infos = await client.ListModelInfosAsync(windowCts.Token);
+                    if (closed) return;
+                    gatewayModelInfos.Clear();
+                    gatewayModelInfos.AddRange(infos);
+                    gatewayModelIds.Clear();
+                    gatewayModelIds.AddRange(infos.Select(m => m.Id).Distinct(StringComparer.OrdinalIgnoreCase));
+                }
+                else
+                {
+                    gatewayModelInfos.Clear();
+                    gatewayModelIds.Clear();
+                }
+                if (closed) return;
+                RefreshModelDropdown(SelectedModelValue());
+
+                if (settings.Keys.TryGetValue("codex", out var openAiKey) && !string.IsNullOrWhiteSpace(openAiKey))
+                {
+                    try
+                    {
+                        using var oaClient = new AiClient("https://api.openai.com", openAiKey.Trim(), TimeSpan.FromSeconds(15), sendGoogleKeyHeader: false);
+                        var oaModels = (await oaClient.ListModelsAsync(windowCts.Token))
+                            .Where(AiClient.IsOpenAiImageModel)
+                            .OrderByDescending(m => m.StartsWith("gpt-image-2", StringComparison.OrdinalIgnoreCase))
+                            .ThenByDescending(m => m.StartsWith("gpt-image", StringComparison.OrdinalIgnoreCase))
+                            .ThenBy(m => m, StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                        if (!closed && oaModels.Count > 0)
+                        {
+                            openAiLiveModels.Clear();
+                            openAiLiveModels.AddRange(oaModels);
+                            RefreshModelDropdown(SelectedModelValue());
+                        }
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch { /* mantem lista conhecida */ }
+                }
+
+                if (HiggsfieldAuth.IsConnected)
+                {
+                    try
+                    {
+                        using var hf = HiggsfieldClient.Create(typeof(RenderWindow).Assembly.GetName().Version?.ToString() ?? "1.0");
+                        var hfList = await hf.ImageModelsAsync(windowCts.Token);
+                        if (!closed && hfList.Count > 0)
+                        {
+                            higgsfieldModels.Clear();
+                            higgsfieldModels.AddRange(hfList);
+                        }
+                    }
+                    catch (OperationCanceledException) { return; }
+                    catch { /* mantem lista conhecida da Higgsfield */ }
+                }
+                if (closed) return;
+                RefreshModelDropdown(SelectedModelValue());
+                if (showFeedback)
+                {
+                    var imgCount = IsHiggsfieldSelected()
+                        ? higgsfieldModels.Count
+                        : IsOpenAiDirectSelected()
+                            ? AiSettings.KnownOpenAiImageModels.Count
+                            : gatewayModelIds.Count(AiUi.LooksLikeImageModel);
+                    var provName = IsHiggsfieldSelected() ? "Higgsfield" : IsOpenAiDirectSelected() ? "OpenAI API direta" : "Gateway local";
+                    AiUi.SetStatus(statusBox, statusText, statusBar,
+                        $"Modelos atualizados: {imgCount} modelo(s) de imagem disponíveis em {provName}.",
+                        imgCount > 0 ? StatusKind.Ok : StatusKind.Warn);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                if (!closed)
+                {
+                    RefreshModelDropdown(SelectedModelValue());
+                    if (showFeedback)
+                        AiUi.SetStatus(statusBox, statusText, statusBar, AiClient.DescribeError(error), StatusKind.Error);
+                    else
+                        aiStatusHint.Text = "Não foi possível consultar o gateway agora (clique em ↻ ou Configurar IA…).";
+                }
+            }
+            finally
+            {
+                if (!closed) refreshModelsButton.IsEnabled = !busy;
+            }
+        }
+
+        RefreshModelDropdown();
+
+        providerBox.SelectionChanged += (_, _) =>
+        {
+            if (suppressModelEvents) return;
+            RefreshModelDropdown();
+            PersistSelectedAiChoice();
+        };
+        modelBox.SelectionChanged += (_, _) =>
+        {
+            if (suppressModelEvents) return;
+            window.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (closed) return;
+                UpdateRatioDisplay();
+                UpdateModelWarning();
+                PersistSelectedAiChoice();
+            }));
+        };
+        modelBox.LostFocus += (_, _) =>
+        {
+            UpdateModelWarning();
+            PersistSelectedAiChoice();
+        };
+        modelBox.AddHandler(System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent, new TextChangedEventHandler((_, _) =>
+        {
+            if (!suppressModelEvents) UpdateModelWarning();
+        }));
+        refreshModelsButton.Click += async (_, _) =>
+        {
+            if (!busy && !closed) await LoadAvailableModelsAsync(showFeedback: true);
+        };
+
+        window.Loaded += async (_, _) => await LoadAvailableModelsAsync(showFeedback: false);
 
         window.Closing += (_, _) =>
         {
@@ -299,22 +724,17 @@ public static class RenderWindow
             if (Dialogs.PickFolder(Path.GetDirectoryName(folder.Text), "Pasta onde ficam as camadas e os renders") is { } chosen) folder.Text = chosen;
         };
 
-        configButton.Click += (_, _) =>
+        configButton.Click += async (_, _) =>
         {
             AiSettingsWindow.ShowDialog();
             settings = AiSettings.Load();
+            strip.IsChecked = settings.StripManufacturers;
+            suppressModelEvents = true;
+            providerBox.SelectedIndex = settings.UsesHiggsfield ? 2 : settings.UsesOpenAiDirect ? 1 : 0;
+            suppressModelEvents = false;
+            RefreshModelDropdown();
+            await LoadAvailableModelsAsync(showFeedback: false);
         };
-
-        RenderPasses? passes = null;
-        RenderQuality? passesQuality = null;
-        GeneratedRender? lastRender = null;
-        string? lastModel = null;
-        string? previewPath = null;
-        byte[]? previewBytes = null;
-        var busy = false;
-
-        CancellationTokenSource? runCts = null;
-        var userCancelled = false;
 
         CancellationToken StartRun()
         {
@@ -344,9 +764,20 @@ public static class RenderWindow
         void SetBusy(bool value)
         {
             busy = value;
-            layersButton.IsEnabled = renderButton.IsEnabled = configButton.IsEnabled = !value;
+            layersButton.IsEnabled = renderButton.IsEnabled = configButton.IsEnabled = refreshModelsButton.IsEnabled = !value;
+            providerBox.IsEnabled = modelBox.IsEnabled = quality.IsEnabled = !value;
+            prompt.IsEnabled = environment.IsEnabled = replaceBackground.IsEnabled = strip.IsEnabled = !value;
+            folder.IsEnabled = browse.IsEnabled = !value;
             cancelButton.IsEnabled = value;
-            editButton.IsEnabled = !value && lastRender is not null && objects.Items.Count > 0;
+
+            var hasObjects = passes is not null && objects.Items.Count > 0;
+            var hasRender = lastRender is not null;
+            objects.IsEnabled = !value && hasObjects;
+            showButton.IsEnabled = !value && hasObjects;
+            highlightToggle.IsEnabled = !value && hasObjects;
+            layerViewBox.IsEnabled = !value && (passes is not null || hasRender);
+            instruction.IsEnabled = !value && hasRender && hasObjects;
+            editButton.IsEnabled = !value && hasRender && hasObjects;
         }
 
         void ShowRaw(byte[] bytes)
@@ -366,15 +797,6 @@ public static class RenderWindow
             catch { }
         }
 
-        void ShowPreviewBytes(byte[] bytes, string? filePath)
-        {
-            previewBytes = bytes;
-            previewPath = filePath;
-            openImage.IsEnabled = !string.IsNullOrEmpty(filePath) && File.Exists(filePath);
-            ShowRaw(bytes);
-            ApplyHighlight();
-        }
-
         List<long> SelectedIds(JsonObject obj) =>
             obj["element_ids"] is JsonArray many
                 ? many.Select(n => n!.GetValue<long>()).ToList()
@@ -383,8 +805,12 @@ public static class RenderWindow
         /// <summary>Pinta na previa a regiao do objeto escolhido, com a mesma mascara que a IA vai receber na edicao.</summary>
         void ApplyHighlight()
         {
-            if (passes is null || previewBytes is null || closed) return;
-            if (objects.SelectedItem is not ComboBoxItem { Tag: JsonObject obj }) { ShowRaw(previewBytes); return; }
+            if (previewBytes is null || closed) return;
+            if (passes is null || highlightToggle.IsChecked != true || objects.SelectedItem is not ComboBoxItem { Tag: JsonObject obj })
+            {
+                ShowRaw(previewBytes);
+                return;
+            }
             try
             {
                 var wanted = SelectedIds(obj).ToHashSet();
@@ -404,6 +830,49 @@ public static class RenderWindow
             }
         }
 
+        void ShowPreviewBytes(byte[] bytes, string? filePath)
+        {
+            previewBytes = bytes;
+            previewPath = filePath;
+            openImage.IsEnabled = !string.IsNullOrEmpty(filePath) && File.Exists(filePath);
+            ShowRaw(bytes);
+            ApplyHighlight();
+        }
+
+        void UpdatePreviewForSelectedLayer()
+        {
+            if (closed) return;
+            var outDir = folder.Text.Trim();
+            var currentRender = lastRender;
+            var currentPasses = passes;
+            if (layerViewBox.SelectedIndex == 0 && currentRender is not null)
+            {
+                ShowPreviewBytes(currentRender.Bytes, currentRender.ImagePath);
+                return;
+            }
+            if (currentPasses is null) return;
+            switch (layerViewBox.SelectedIndex)
+            {
+                case 0:
+                case 1:
+                    ShowPreviewBytes(Png.Encode(currentPasses.Layers.Clay), Path.Combine(outDir, RenderBundle.ClayName));
+                    break;
+                case 2:
+                    ShowPreviewBytes(Png.Encode(currentPasses.Layers.ColorId), Path.Combine(outDir, RenderBundle.ColorIdName));
+                    break;
+                case 3:
+                    ShowPreviewBytes(Png.Encode(currentPasses.Layers.Depth), Path.Combine(outDir, RenderBundle.DepthName));
+                    break;
+                case 4:
+                    ShowPreviewBytes(Png.Encode(currentPasses.Layers.Background), Path.Combine(outDir, RenderBundle.BackgroundName));
+                    break;
+            }
+        }
+
+        layerViewBox.SelectionChanged += (_, _) => UpdatePreviewForSelectedLayer();
+        highlightToggle.Checked += (_, _) => ApplyHighlight();
+        highlightToggle.Unchecked += (_, _) => ApplyHighlight();
+
         void PostStatus(string message, StatusKind kind)
         {
             try
@@ -419,11 +888,10 @@ public static class RenderWindow
         /// <summary>Seleciona e enquadra no Revit 3D os elementos do objeto escolhido.</summary>
         void ShowInRevit(List<long> ids, string description)
         {
-            // Elemento de vinculo vem com deslocamento de 10^10: nao existe como id no documento hospedeiro.
             var host = ids.Where(id => id < LinkOffset).Distinct().ToList();
             if (host.Count == 0)
             {
-                AiUi.SetStatus(statusBox, statusText, statusBar, $"\"{description}\" vem de um modelo vinculado; o Revit nao deixa selecionar esse elemento no projeto.", StatusKind.Warn);
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"\"{description}\" vem de um modelo vinculado; o Revit não deixa selecionar esse elemento no projeto.", StatusKind.Warn);
                 return;
             }
             try
@@ -440,7 +908,7 @@ public static class RenderWindow
                     }
                     if (elements.Count == 0)
                     {
-                        PostStatus($"\"{description}\" nao existe mais no projeto (foi apagado ou a vista mudou).", StatusKind.Warn);
+                        PostStatus($"\"{description}\" não existe mais no projeto (foi apagado ou a vista mudou).", StatusKind.Warn);
                         return;
                     }
                     live.Selection.SetElementIds(elements);
@@ -450,7 +918,7 @@ public static class RenderWindow
             }
             catch (Exception error)
             {
-                AiUi.SetStatus(statusBox, statusText, statusBar, "Nao consegui mostrar no Revit: " + error.Message, StatusKind.Error);
+                AiUi.SetStatus(statusBox, statusText, statusBar, "Não consegui mostrar no Revit: " + error.Message, StatusKind.Error);
             }
         }
 
@@ -460,36 +928,16 @@ public static class RenderWindow
             ShowInRevit(SelectedIds(obj), obj["family_type"]?.ToString() ?? obj["category"]?.ToString() ?? "objeto");
         }
 
-        static string Digest(string? text)
-        {
-            var clean = (text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
-            return clean.Length <= 280 ? clean : clean[..280] + "...";
-        }
-
-        /// <summary>Traduz o erro cru do gateway (ex.: 429 com o JSON do provedor) em uma frase util.</summary>
-        static string Friendly(Exception error)
-        {
-            var text = error.Message ?? "";
-            if (text.Contains("429") || text.Contains("quota", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("cooling down", StringComparison.OrdinalIgnoreCase)
-                || text.Contains("RESOURCE_EXHAUSTED", StringComparison.OrdinalIgnoreCase))
-                return "O provedor recusou por limite de uso (cota esgotada para este modelo). Escolha outro modelo em \"Configurar IA…\" ou tente de novo quando a cota voltar."
-                     + Environment.NewLine + Environment.NewLine + "Detalhe do provedor: " + Digest(text);
-            if (text.Contains("401") || text.Contains("403") || text.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase))
-                return "O gateway recusou a chave de acesso. Abra \"Configurar IA…\" e reconecte a conta ou a chave." + Environment.NewLine + Environment.NewLine + "Detalhe: " + Digest(text);
-            return Digest(text);
-        }
-
         async Task<RenderPasses> EnsurePasses(CancellationToken token)
         {
             var q = SelectedQuality();
             var options = Options();
+            var targetModel = ActiveTargetModelForAspect();
             AiUi.SetStatus(statusBox, statusText, statusBar, "Calculando camadas alinhadas (clay, color-ID, profundidade e fundo)…", StatusKind.Info, busy: true);
-            var built = await Task.Run(() => RenderJob.BuildPasses(scene.Scene, scene.Camera, q, scene.Meta, options), token);
+            var built = await Task.Run(() => RenderJob.BuildPasses(scene.Scene, scene.Camera, q, scene.Meta, options, targetModel), token);
             passes = built;
             passesQuality = q;
 
-            // Refaz a lista sem perder a escolha do usuario (antes voltava sempre para o primeiro item).
             var previous = (objects.SelectedItem as ComboBoxItem)?.Tag is JsonObject prev ? prev["id"]?.ToString() : null;
             objects.Items.Clear();
             foreach (var o in built.Manifest.Manifest["scene_objects"]!.AsArray().OfType<JsonObject>().OrderByDescending(o => o["coverage"]!.GetValue<double>()))
@@ -501,7 +949,11 @@ public static class RenderWindow
             return built;
         }
 
-        objects.SelectionChanged += (_, _) => { ApplyHighlight(); showButton.IsEnabled = !busy && objects.Items.Count > 0; };
+        objects.SelectionChanged += (_, _) =>
+        {
+            ApplyHighlight();
+            showButton.IsEnabled = !busy && objects.Items.Count > 0;
+        };
         showButton.Click += (_, _) => ShowSelectedInRevit();
 
         cancelButton.Click += (_, _) =>
@@ -524,7 +976,9 @@ public static class RenderWindow
                 var outDir = folder.Text.Trim();
                 var zip = await Task.Run(() => RenderJob.WritePasses(built, outDir), token);
                 if (closed) return;
+                layerViewBox.SelectedIndex = 1;
                 ShowPreviewBytes(Png.Encode(built.Layers.Clay), Path.Combine(outDir, RenderBundle.ClayName));
+                previewMeta.Text = $"{built.Width}×{built.Height} · {RenderJob.SupportedAspectRatio((double)built.Width / built.Height)} · {built.Manifest.ObjectCount} objetos (sem IA)";
                 AiUi.SetStatus(statusBox, statusText, statusBar,
                     $"Camadas gravadas e conferidas ({built.Width}×{built.Height}, {built.Manifest.ObjectCount} objetos). Pacote: {zip}",
                     StatusKind.Ok);
@@ -535,7 +989,7 @@ public static class RenderWindow
             }
             catch (Exception error)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, Friendly(error), StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, AiClient.DescribeError(error), StatusKind.Error);
             }
             finally
             {
@@ -553,35 +1007,46 @@ public static class RenderWindow
                 settings.PrivacyAcknowledged = true;
                 settings.Save();
             }
+            PersistSelectedAiChoice();
             SetBusy(true);
             var token = StartRun();
             try
             {
                 var built = await EnsurePasses(token);
                 if (closed) return;
+                layerViewBox.SelectedIndex = 1;
                 ShowPreviewBytes(Png.Encode(built.Layers.Clay), null);
-                AiUi.SetStatus(statusBox, statusText, statusBar, "Conectando ao gateway de IA…", StatusKind.Info, busy: true);
-                using var connection = await AiService.ConnectAsync(token);
+                previewMeta.Text = $"{built.Width}×{built.Height} · {RenderJob.SupportedAspectRatio((double)built.Width / built.Height)} · gerando…";
+                AiUi.SetStatus(statusBox, statusText, statusBar, "Conectando ao provedor de IA…", StatusKind.Info, busy: true);
+                using var connection = await AiService.ConnectAsync(token, SelectedProviderValue(), SelectedModelValue());
                 if (closed) return;
                 var model = connection.ImageModel;
                 if (model.Length == 0) throw new AiException("Nenhum modelo de imagem disponível. Clique em \"Configurar IA…\" e conecte uma conta ou chave de API.");
-                AiUi.SetStatus(statusBox, statusText, statusBar, $"Gerando render com {model} ({RenderJob.SupportedAspectRatio((double)built.Width / built.Height)})… pode levar alguns minutos.", StatusKind.Info, busy: true);
+                var aspect = RenderJob.SupportedAspectRatio((double)built.Width / built.Height, model);
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"Gerando render com {model} ({aspect})… pode levar alguns minutos.", StatusKind.Info, busy: true);
                 var render = await RenderJob.GenerateAsync(connection.Client, model, built, SelectedQuality(), folder.Text.Trim(), token: connection.ClientToken, cancel: token);
                 if (closed) return;
                 lastRender = render;
-                lastModel = model;
+                layerViewBox.SelectedIndex = 0;
                 ShowPreviewBytes(render.Bytes, render.ImagePath);
-                AiUi.SetStatus(statusBox, statusText, statusBar, $"Render pronto em {render.Report.DurationSeconds:0} s: {render.ImagePath}", StatusKind.Ok);
-                objects.IsEnabled = instruction.IsEnabled = true;
-                showButton.IsEnabled = !busy && objects.Items.Count > 0;
+                previewMeta.Text = $"{built.Width}×{built.Height} · {aspect} · {model} · {render.Report.DurationSeconds:0} s";
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"Render pronto em {render.Report.DurationSeconds:0} s ({model}): {render.ImagePath}", StatusKind.Ok);
             }
             catch (OperationCanceledException)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, userCancelled ? "Render cancelado. A janela segue aberta." : "O modelo de imagem demorou demais para responder. Tente de novo ou use uma qualidade menor.", StatusKind.Warn);
+                if (!closed)
+                {
+                    previewMeta.Text = passes is not null ? $"{passes.Width}×{passes.Height} · cancelado" : "";
+                    AiUi.SetStatus(statusBox, statusText, statusBar, userCancelled ? "Render cancelado. A janela segue aberta." : "O modelo de imagem demorou demais para responder. Tente de novo ou use uma qualidade menor.", StatusKind.Warn);
+                }
             }
             catch (Exception error)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, Friendly(error), StatusKind.Error);
+                if (!closed)
+                {
+                    previewMeta.Text = passes is not null ? $"{passes.Width}×{passes.Height} · erro na geração" : "";
+                    AiUi.SetStatus(statusBox, statusText, statusBar, AiClient.DescribeError(error), StatusKind.Error);
+                }
             }
             finally
             {
@@ -599,6 +1064,7 @@ public static class RenderWindow
                 AiUi.SetStatus(statusBox, statusText, statusBar, "Diga o que mudar no objeto selecionado.", StatusKind.Warn);
                 return;
             }
+            PersistSelectedAiChoice();
             // Antes de editar, mostra o objeto no 3D: o usuario confere que escolheu o elemento certo.
             ShowSelectedInRevit();
             SetBusy(true);
@@ -608,22 +1074,26 @@ public static class RenderWindow
                 var ids = SelectedIds(chosen);
                 var description = chosen["family_type"]?.ToString() ?? chosen["category"]!.ToString();
                 AiUi.SetStatus(statusBox, statusText, statusBar, $"Editando {description}…", StatusKind.Info, busy: true);
-                using var connection = await AiService.ConnectAsync(token);
+                using var connection = await AiService.ConnectAsync(token, SelectedProviderValue(), SelectedModelValue());
                 if (closed) return;
+                var model = connection.ImageModel;
+                if (model.Length == 0) throw new AiException("Nenhum modelo de imagem disponível. Clique em \"Configurar IA…\" e conecte uma conta ou chave de API.");
                 RawImage? DecodeOnUi(byte[] bytes)
                 {
                     if (closed) return null;
                     try { return window.Dispatcher.Invoke(() => WpfDecoder.Decode(bytes)); }
                     catch (Exception) { return null; }
                 }
-                var edited = await RenderJob.EditAsync(connection.Client, lastModel ?? connection.ImageModel, passes, lastRender.Bytes, ids, instructionText, description,
+                var edited = await RenderJob.EditAsync(connection.Client, model, passes, lastRender.Bytes, ids, instructionText, description,
                     passesQuality ?? RenderQuality.TwoK, folder.Text.Trim(), DecodeOnUi, token: connection.ClientToken, cancel: token, previousRenderMime: lastRender.Mime);
                 if (closed) return;
                 lastRender = edited.Render;
+                layerViewBox.SelectedIndex = 0;
                 ShowPreviewBytes(edited.Render.Bytes, edited.Render.ImagePath);
+                previewMeta.Text = $"{passes.Width}×{passes.Height} · {model} · edição em {edited.Render.Report.DurationSeconds:0} s";
                 var kind = edited.Check is { Ok: true } ? StatusKind.Ok : StatusKind.Warn;
                 AiUi.SetStatus(statusBox, statusText, statusBar,
-                    $"Edição pronta: {edited.Render.ImagePath}" + (edited.Check is { } c ? $" · mudou {c.ChangedInside:P0} do objeto e {c.ChangedOutside:P1} do resto." : ""),
+                    $"Edição pronta ({model}): {edited.Render.ImagePath}" + (edited.Check is { } c ? $" · mudou {c.ChangedInside:P0} do objeto e {c.ChangedOutside:P1} do resto." : ""),
                     kind);
             }
             catch (OperationCanceledException)
@@ -632,7 +1102,7 @@ public static class RenderWindow
             }
             catch (Exception error)
             {
-                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, Friendly(error), StatusKind.Error);
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, AiClient.DescribeError(error), StatusKind.Error);
             }
             finally
             {
@@ -663,7 +1133,6 @@ public static class RenderWindow
 
         _open = window;
         _openKey = key;
-        // Modeless: o Revit continua utilizavel durante o render (antes ShowDialog travava o programa inteiro ate terminar).
         window.Show();
     }
 

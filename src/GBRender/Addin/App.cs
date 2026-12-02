@@ -20,6 +20,7 @@ public sealed class App : IExternalApplication
         {
             BuildRibbon(application);
             SelfTest.Attach(application);
+            McpBridge.Attach(application);
         }
         catch (Exception error)
         {
@@ -31,6 +32,7 @@ public sealed class App : IExternalApplication
 
     public Result OnShutdown(UIControlledApplication application)
     {
+        try { McpBridge.Stop(); } catch (Exception) { }
         try { Gestaobim.Ai.GatewayHost.Stop(); } catch (Exception) { }
         return Result.Succeeded;
     }

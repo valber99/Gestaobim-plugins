@@ -17,14 +17,17 @@ public sealed class RoutedAiGateway : IAiGateway, IDisposable
     private readonly Exception? _gatewayFailure;
     private readonly AiSettings _settings;
     private readonly Func<HiggsfieldClient> _higgsfieldFactory;
+    private readonly Func<string, IAiGateway> _openAiDirectFactory;
     private HiggsfieldClient? _higgsfield;
 
-    public RoutedAiGateway(AiClient? gateway, AiSettings settings, Exception? gatewayFailure = null, Func<HiggsfieldClient>? higgsfield = null)
+    public RoutedAiGateway(AiClient? gateway, AiSettings settings, Exception? gatewayFailure = null,
+        Func<HiggsfieldClient>? higgsfield = null, Func<string, IAiGateway>? openAiDirect = null)
     {
         _gateway = gateway;
         _settings = settings;
         _gatewayFailure = gatewayFailure;
         _higgsfieldFactory = higgsfield ?? (() => HiggsfieldClient.Create(typeof(AiSettings).Assembly.GetName().Version?.ToString() ?? "1.0"));
+        _openAiDirectFactory = openAiDirect ?? (apiKey => new AiClient("https://api.openai.com", apiKey, sendGoogleKeyHeader: false));
     }
 
     /// <summary>Verdadeiro quando as imagens devem sair pela conta Higgsfield.</summary>
@@ -61,11 +64,28 @@ public sealed class RoutedAiGateway : IAiGateway, IDisposable
                 chosen = HiggsfieldClient.KnownImageModels.Contains(model, StringComparer.OrdinalIgnoreCase) ? model : HiggsfieldClient.DefaultModel;
             return await Higgsfield().GenerateImageAsync(chosen, prompt, images, aspectRatio, cancel).ConfigureAwait(false);
         }
+        if (_settings.UsesOpenAiDirect)
+        {
+            if (!_settings.Keys.TryGetValue("codex", out var openAiKey) || string.IsNullOrWhiteSpace(openAiKey))
+                throw new AiException("Nenhuma chave de API da OpenAI configurada. Abra \"Configurar IA…\" > \"Contas & Chaves\" e informe a chave da OpenAI.");
+            var chosen = _settings.OpenAiImageModel;
+            if (string.IsNullOrWhiteSpace(chosen))
+                chosen = AiClient.IsOpenAiImageModel(model) ? model : AiSettings.KnownOpenAiImageModels[0];
+            var direct = _openAiDirectFactory(openAiKey.Trim());
+            try
+            {
+                return await direct.GenerateImageAsync(chosen, prompt, images, aspectRatio, imageSize, cancel).ConfigureAwait(false);
+            }
+            finally
+            {
+                (direct as IDisposable)?.Dispose();
+            }
+        }
         if (_gateway is null)
             throw new AiException(
-                "As imagens estão configuradas para o gateway, mas ele não está de pé"
+                "As imagens estão configuradas para o gateway local, mas ele não está de pé"
                 + (_gatewayFailure is null ? "." : ": " + _gatewayFailure.Message)
-                + "\n\nAbra \"Configurar IA\" e escolha a sua conta Higgsfield como provedor de imagens, ou configure uma chave de API.");
+                + "\n\nAbra \"Configurar IA…\" e escolha a OpenAI API direta, a sua conta Higgsfield ou conecte uma conta no gateway.");
         return await _gateway.GenerateImageAsync(model, prompt, images, aspectRatio, imageSize, cancel).ConfigureAwait(false);
     }
 
