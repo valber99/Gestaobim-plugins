@@ -15,6 +15,8 @@ public static class UpdateRules
 {
     public const string TagPrefix = "v";
     public const string ReleasesApi = "https://api.github.com/repos/valber99/Gestaobim-plugins/releases?per_page=30";
+    /// <summary>Pagina onde o usuario baixa o instalador. A versao vem do GitHub, mas o aviso leva para o site.</summary>
+    public const string DownloadPage = "https://gestaobim.com/plugins";
     public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
 
     public static Version Normalize(Version version) =>
@@ -44,7 +46,7 @@ public static class UpdateRules
                 var url = node["html_url"]?.GetValue<string>();
                 var version = ParseVersion(tag);
                 if (version is null || string.IsNullOrEmpty(url) || !url.StartsWith("https://github.com/", StringComparison.Ordinal)) continue;
-                if (best is null || version > best.Version) best = new ReleaseInfo(version, tag!, url);
+                if (best is null || version > best.Version) best = new ReleaseInfo(version, tag!, DownloadPage);
             }
             return best is not null && best.Version > Normalize(current) ? best : null;
         }

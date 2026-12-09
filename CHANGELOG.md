@@ -10,6 +10,7 @@ com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<vers
 ### Adicionado
 - **GB Layout (Estudo de Layout)**: novo plugin no instalador, com estudos rápidos de layout por IA (ArchLang) a partir da planta ativa do Revit ou de imagens/PDFs de referência.
 - **Nano Banana 3 no GB Render**: o modelo `gemini-nano-banana-3` passa a ser o padrão recomendado para contas Antigravity. O gateway local recebe um catálogo de modelos próprio (snapshot do CLIProxyAPI 8.1.1 + modelos extras) para liberar ids que a conta já aceita.
+- **Aviso de nova versão leva ao site**: o botão de baixar do aviso e do "Sobre" abre https://gestaobim.com/plugins (antes abria a página de releases do GitHub).
 - **Edição de objeto com guia de geometria**: a edição localizada do GB Render envia também o passe de geometria, para a IA mudar só a superfície e não a forma do objeto.
 
 ### Corrigido

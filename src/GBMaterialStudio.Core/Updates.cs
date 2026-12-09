@@ -12,6 +12,8 @@ public sealed record ReleaseInfo(Version Version, string Tag, string Url, string
 public static class UpdateRules
 {
     public const string LatestReleaseApi = "https://api.github.com/repos/valber99/Gestaobim-plugins/releases/latest";
+    /// <summary>Pagina onde o usuario baixa o instalador. A versao vem do GitHub, mas o aviso leva para o site.</summary>
+    public const string DownloadPage = "https://gestaobim.com/plugins";
     public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(24);
 
     /// <summary>"v0.3.1" or "0.3.1-beta" become 0.3.1; anything unparseable becomes null.</summary>
@@ -40,7 +42,7 @@ public static class UpdateRules
             if (version is null || string.IsNullOrEmpty(url) || !url.StartsWith("https://github.com/", StringComparison.Ordinal))
                 return null;
             if (version <= Normalize(current)) return null;
-            return new ReleaseInfo(version, tag!, url, release["body"]?.GetValue<string>() ?? "");
+            return new ReleaseInfo(version, tag!, DownloadPage, release["body"]?.GetValue<string>() ?? "");
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException)
         {
@@ -73,8 +75,9 @@ public sealed class UpdateState
     {
         var version = UpdateRules.ParseVersion(LatestTag);
         if (version is null || version <= UpdateRules.Normalize(current)) return null;
-        if (!LatestUrl.StartsWith("https://github.com/", StringComparison.Ordinal)) return null;
-        return new ReleaseInfo(version, LatestTag, LatestUrl, "");
+        // Arquivos antigos guardaram o link do GitHub; os novos guardam a pagina do site. Os dois levam ao site.
+        if (!LatestUrl.StartsWith("https://github.com/", StringComparison.Ordinal) && LatestUrl != UpdateRules.DownloadPage) return null;
+        return new ReleaseInfo(version, LatestTag, UpdateRules.DownloadPage, "");
     }
 
     /// <summary>

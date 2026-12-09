@@ -13,8 +13,8 @@ namespace Gestaobim.Shared;
 /// </summary>
 public static class UpdateBanner
 {
-    /// <summary>Pagina de releases: o instalador unico e sempre o da ultima versao.</summary>
-    public const string ReleasesUrl = "https://github.com/valber99/Gestaobim-plugins/releases/latest";
+    /// <summary>Pagina de download do site: o instalador unico e sempre o da ultima versao.</summary>
+    public const string ReleasesUrl = "https://gestaobim.com/plugins";
 
     private const string SessionKey = "GestaoBIM.UpdateBanner.Session";
 
@@ -49,7 +49,7 @@ public static class UpdateBanner
                 MainIcon = TaskDialogIcon.TaskDialogIconWarning,
                 MainInstruction = $"Nova versão do Gestão BIM disponível: {newest}",
                 MainContent =
-                    $"Você está na {installed}. O instalador único atualiza os cinco plugins (Revit 2025, 2026 e 2027) "
+                    $"Você está na {installed}. O instalador único atualiza os seis plugins (Revit 2025, 2026 e 2027) "
                     + "e mantém o catálogo e as famílias já baixadas.\n\n"
                     + "Feche o Revit e execute o instalador baixado: ele recusa instalar com o Revit aberto.\n\n"
                     + "Plugins com versão nova:\n" + list,

@@ -151,6 +151,7 @@ public class UpdateStateEdgeTests
         var state = new UpdateState();
         state.Remember(new ReleaseInfo(new Version(0, 6, 0, 0), "v0.6.0", "https://github.com/valber99/Gestaobim-plugins/releases/tag/v0.6.0", ""));
         Assert.Equal("v0.6.0", state.KnownNewer(new Version(0, 5, 9, 0))?.Tag);
+        Assert.Equal("https://gestaobim.com/plugins", state.KnownNewer(new Version(0, 5, 9, 0))?.Url);
         Assert.Null(state.KnownNewer(new Version(0, 6, 0, 0)));
         Assert.Null(state.KnownNewer(new Version(1, 0, 0, 0)));
     }

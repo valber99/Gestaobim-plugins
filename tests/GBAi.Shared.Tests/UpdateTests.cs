@@ -43,6 +43,13 @@ public class AiUpdateRulesTests
     }
 
     [Fact]
+    public void NoticeSendsUsersToTheSiteNotGithub()
+    {
+        var found = AiUpdateRules.ParseNewer($"[{Release("v9.0.0")}]", new Version(0, 5, 0));
+        Assert.Equal("https://gestaobim.com/plugins", found?.Url);
+    }
+
+    [Fact]
     public void IgnoresLinksOutsideGithub()
     {
         var json = $"[{Release("v9.0.0", url: "https://exemplo.invalido/")},{Release("v0.6.0", url: "http://github.com/")}]";
