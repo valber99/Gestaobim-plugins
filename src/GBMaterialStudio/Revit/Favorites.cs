@@ -52,7 +52,7 @@ public static class Favorites
     private static JsonArray FavoritesOf(JsonObject db) => (JsonArray)db["favorites"]!;
 
     private static string ProjectId(Document doc) =>
-        doc.ProjectInformation?.UniqueId ?? throw new InvalidOperationException("Favoritos portateis exigem um documento de projeto, nao uma familia.");
+        doc.ProjectInformation?.UniqueId ?? throw new InvalidOperationException("Favoritos portáteis exigem um documento de projeto, não uma família.");
 
     private static string LegacySourceKey(Document doc) => $"{ProjectId(doc)}|{(doc.PathName ?? "").ToLowerInvariant()}";
 
@@ -181,7 +181,7 @@ public static class Favorites
             }
             catch (Exception error)
             {
-                warnings.Add($"Biblioteca portatil nao atualizada: {error.Message}");
+                warnings.Add($"Biblioteca portátil não atualizada: {error.Message}");
             }
         }
 
@@ -222,7 +222,7 @@ public static class Favorites
                 .Where(x => id is not null ? Str(x, "id") == id : material is not null && SameSource(x, material.Document, material))
                 .ToList();
             if (matches.Count > 1)
-                throw new InvalidOperationException("Identificador ambiguo. Nenhum favorito foi removido.");
+                throw new InvalidOperationException("Identificador ambíguo. Nenhum favorito foi removido.");
             if (matches.Count == 1)
             {
                 favorites.Remove(matches[0]);
@@ -238,7 +238,7 @@ public static class Favorites
         if (removedUids.Count > 0)
         {
             try { MaterialLibrary.Remove(app, removedUids); }
-            catch (Exception error) { warnings.Add($"A copia na biblioteca nao foi removida: {error.Message}"); }
+            catch (Exception error) { warnings.Add($"A cópia na biblioteca não foi removida: {error.Message}"); }
         }
         return warnings;
     }
@@ -284,7 +284,7 @@ public static class Favorites
         var hasOrigin = Str(favorite, "source_key").Length > 0 || Str(favorite, "project_id").Length > 0;
         var libraryUid = Str(favorite, "library_uid");
         if (!hasOrigin && libraryUid.Length == 0)
-            throw new InvalidOperationException("Favorito antigo possui apenas snapshot parcial. Abra o projeto de origem e favorite novamente. O registro antigo foi preservado.");
+            throw new InvalidOperationException("Este favorito antigo guarda só parte do material. Abra o projeto de origem e favorite de novo. O registro antigo foi preservado.");
 
         var identical = FindIdentical(doc, favorite);
         if (identical is not null) return new TransferResult(identical, []);
@@ -299,7 +299,7 @@ public static class Favorites
         var origin = Str(favorite, "source_path").Length > 0 ? Str(favorite, "source_path") : Str(favorite, "source_doc");
         throw new InvalidOperationException(
             "Abra o projeto de origem no mesmo Revit para transferir o material completo, ou favorite o material novamente " +
-            $"para guardar uma copia na biblioteca. Origem: {origin}. Nenhuma copia simplificada foi criada.");
+            $"para guardar uma cópia na biblioteca. Origem: {origin}. Nenhuma cópia simplificada foi criada.");
     }
 
     /// <summary>

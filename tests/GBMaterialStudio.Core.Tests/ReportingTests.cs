@@ -33,4 +33,15 @@ public class ReportTests
         var csv = Report.Csv([new ReportLine("Padrao", "Geral", 0, true, "", [])]);
         Assert.Contains(";0;em uso (Revit);;", csv);
     }
+
+    [Fact]
+    public void Names_that_Excel_would_read_as_formulas_get_an_apostrophe()
+    {
+        var csv = Report.Csv([new ReportLine("=HYPERLINK(\"x\")", "-Vidro", 1, false, "@ref", ["+tipo"])]);
+        var line = csv.Split('\n')[1];
+        Assert.StartsWith("\"'=HYPERLINK(\"\"x\"\")\";'-Vidro;1;", line);
+        Assert.EndsWith(";'@ref;'+tipo", line);
+        Assert.Contains("'=SOMA", Report.FamiliesCsv([new FamilyLine("=SOMA(A1)", 1, 0, [])]));
+        Assert.Contains("\nConcreto;", Report.Csv([new ReportLine("Concreto", "Geral", 1, false, "", [])]));
+    }
 }

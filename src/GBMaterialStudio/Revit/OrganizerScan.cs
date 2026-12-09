@@ -51,7 +51,7 @@ public sealed class OrganizerScan
         {
             _types = [];
             _instances = [];
-            _warnings.Add($"Nao foi possivel listar os elementos: {error.Message}");
+            _warnings.Add($"Não foi possível listar os elementos: {error.Message}");
         }
         Total = _materials.Count + _types.Count + _instances.Count;
     }
@@ -89,7 +89,9 @@ public sealed class OrganizerScan
                 case Phase.Types:
                     if (_index < _types.Count)
                     {
-                        ReadElement(_doc.GetElement(_types[_index++]));
+                        var type = _doc.GetElement(_types[_index++]);
+                        if (type is not null && type is not PropertySetElement && type is not AppearanceAssetElement) ReadElement(type);
+                        else _done++;
                         left--;
                     }
                     else
@@ -103,7 +105,11 @@ public sealed class OrganizerScan
                 case Phase.Instances:
                     if (_index < _instances.Count)
                     {
-                        ReadElement(_doc.GetElement(_instances[_index++]));
+                        // Elementos internos do Revit (sem categoria) nao levam material de usuario, e ler os parametros de
+                        // alguns deles derruba o Revit (AccessViolation em Parameter.StorageType, que o .NET nao deixa capturar).
+                        var instance = _doc.GetElement(_instances[_index++]);
+                        if (instance is not null && MayUseMaterials(instance)) ReadElement(instance);
+                        else _done++;
                         left--;
                     }
                     else
@@ -117,14 +123,14 @@ public sealed class OrganizerScan
                 case Phase.Categories:
                     ReadCategories();
                     _phase = Phase.Unused;
-                    PhaseText = "perguntando ao Revit o que esta em uso";
+                    PhaseText = "perguntando ao Revit o que está em uso";
                     left = 0;
                     break;
 
                 case Phase.Unused:
                     ReadUnused();
                     _phase = Phase.Assets;
-                    PhaseText = "conferindo aparencias";
+                    PhaseText = "conferindo aparências";
                     left = 0;
                     break;
 
@@ -212,11 +218,32 @@ public sealed class OrganizerScan
         }
     }
 
-    /// <summary>Ids de material guardados em parametros: GetMaterialIds nao os reporta (parametros de familia, por exemplo).</summary>
+    /// <summary>
+    /// Elementos que podem usar material. Ficam de fora os internos (sem categoria ou de categoria interna) e as partes do
+    /// proprio material: recursos fisicos/termicos (PropertySetElement) e aparencias. Ler os parametros de um PropertySetElement
+    /// derruba o Revit 2025 (AccessViolation em Parameter.StorageType, conferido no projeto Ancila), e o .NET nao deixa capturar.
+    /// </summary>
+    internal static bool MayUseMaterials(Element element)
+    {
+        if (element is Material or PropertySetElement or AppearanceAssetElement) return false;
+        var category = element.Category;
+        if (category is null) return false;
+        try { return category.CategoryType != CategoryType.Internal; }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>
+    /// Ids de material guardados em parametros: GetMaterialIds nao os reporta (parametros de familia, por exemplo). So os parametros
+    /// que aparecem nas propriedades (GetOrderedParameters): element.Parameters traz tambem os internos, e ler o tipo de alguns deles
+    /// derrubou o Revit 2025 no projeto Ancila.
+    /// </summary>
     private List<long> ReferencedByParameters(Element element)
     {
         var found = new List<long>();
-        foreach (Parameter parameter in element.Parameters)
+        IList<Parameter> parameters;
+        try { parameters = element.GetOrderedParameters(); }
+        catch (Exception) { return found; }
+        foreach (var parameter in parameters)
         {
             try
             {
@@ -266,7 +293,7 @@ public sealed class OrganizerScan
         catch (Exception error)
         {
             _purgeable = [];
-            _warnings.Add($"O Revit nao respondeu o que esta em uso: {error.Message}");
+            _warnings.Add($"O Revit não respondeu o que está em uso: {error.Message}");
         }
     }
 

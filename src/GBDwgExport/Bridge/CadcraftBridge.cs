@@ -36,7 +36,17 @@ public static class CadcraftBridge
         };
         foreach (var argument in arguments) info.ArgumentList.Add(argument);
 
-        using var process = Process.Start(info) ?? throw new BridgeException("Nao foi possivel iniciar o cadcraft-cli.");
+        Process? started;
+        try
+        {
+            started = Process.Start(info);
+        }
+        catch (System.ComponentModel.Win32Exception startError)
+        {
+            // Blocked by an antivirus or a damaged installation.
+            throw new BridgeException($"Não foi possível iniciar o motor de mesclagem (cadcraft-cli): {startError.Message}");
+        }
+        using var process = started ?? throw new BridgeException("Não foi possível iniciar o motor de mesclagem (cadcraft-cli).");
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(timeoutMs))
@@ -53,9 +63,9 @@ public static class CadcraftBridge
     {
         var result = Run(["info", file, "--compact"]);
         if (result.ExitCode != 0)
-            throw new BridgeException($"Nao foi possivel ler '{Path.GetFileName(file)}': {FirstLine(result.Error)}");
+            throw new BridgeException($"Não foi possível ler '{Path.GetFileName(file)}': {FirstLine(result.Error)}");
         return CadcraftOutput.ParseExtents(result.Output)
-               ?? throw new BridgeException($"'{Path.GetFileName(file)}' esta vazio ou sem limites validos.");
+               ?? throw new BridgeException($"'{Path.GetFileName(file)}' está vazio ou sem limites válidos.");
     }
 
     public sealed record MergeResult(string File, IReadOnlyList<string> Losses, CadcraftOutput.Summary? Summary);
@@ -82,7 +92,14 @@ public static class CadcraftBridge
 
         var folder = Path.GetDirectoryName(output);
         if (!string.IsNullOrEmpty(folder)) Directory.CreateDirectory(folder);
-        if (File.Exists(output)) File.Delete(output);
+        try
+        {
+            if (File.Exists(output)) File.Delete(output);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            throw new BridgeException($"Não foi possível substituir '{Path.GetFileName(output)}'. Feche o arquivo no AutoCAD (ou em outro programa) e exporte de novo.");
+        }
 
         var errors = new StringBuilder();
         foreach (var run in MergePlanner.PlanRuns(extents, options, output))

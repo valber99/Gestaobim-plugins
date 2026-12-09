@@ -39,6 +39,8 @@ O que já foi baixado funciona offline.
 - **Buscar por imagem…**: escolha uma foto, print ou desenho e veja as famílias mais parecidas.
 - **Ver parecidas** (painel de detalhes): usa o preview da família selecionada como imagem de busca.
 - Clique numa etiqueta (tag) do painel de detalhes para buscar por ela.
+- Atalhos: **Ctrl+F** volta para a caixa de busca, **Esc** limpa a busca, **↓** na busca vai para os resultados e
+  **Enter** num cartão insere a família (o mesmo que dois cliques). **Esc** também limpa a caixa de filtrar de um grupo.
 
 ### Filtrar e organizar
 
@@ -47,7 +49,7 @@ O que já foi baixado funciona offline.
 - **Ambiente, Material, Cor, Estilo, Versão do Revit, Categoria no Revit**: dentro de um grupo
   vale "ou"; entre grupos vale "e". Listas longas têm uma caixa para filtrar.
 - **Somente com preview**, **Somente baixadas** (as que já estão no seu computador), **Ordem** (relevância, nome,
-  categoria) e **Limpar filtros**.
+  categoria) e **Limpar filtros** (mostra quantos filtros estão marcados e fica apagado quando não há o que limpar).
 - **Coleções**: *Todas*, *★ Favoritas*, *Recentes* (as últimas inseridas) e as suas, criadas com **Nova coleção**.
   Use **Coleção ▾** no painel de detalhes para pôr a família numa ou mais coleções. A estrela do cartão favorita.
 - A marca verde **✓ baixada** no cartão e a frase no painel de detalhes dizem se a família já está no seu computador.
@@ -121,7 +123,8 @@ dois downloads simultâneos do mesmo arquivo não se atrapalham.
 | "Sem conexão com o servidor" | As famílias já baixadas e a busca continuam funcionando. Tente de novo quando a internet voltar. |
 | "O servidor limitou os downloads" | Há um limite por minuto e por dia. O plugin espera e tenta de novo; se passar da cota do dia, volte amanhã. |
 | "A assinatura do catálogo NÃO confere" | O catálogo foi recusado por segurança. Avise o administrador; o plugin segue com o catálogo antigo. |
-| "IA indisponível" no canto da janela | Passe o mouse para ver o motivo. Em geral falta o `gbfam.exe`: rode o instalador Gestão BIM de novo. A busca por texto e os filtros continuam funcionando. |
+| "IA indisponível" no canto da janela | Passe o mouse para ver o motivo. Em geral falta o `gbfam.exe`: rode o instalador Gestão BIM de novo. A busca por texto e os filtros continuam funcionando. Depois de corrigir, desmarque e marque **Busca por IA** para tentar de novo, sem reiniciar o Revit. |
+| Faixa amarela "A pasta das famílias não está acessível agora" | A pasta configurada (por exemplo, de rede) não respondeu. A biblioteca abre mesmo assim e a busca funciona; para baixar e inserir, reconecte a pasta ou escolha outra em **Configurações**. |
 | Uma família sem preview | ~1% da biblioteca não traz miniatura; ela aparece como "sem preview" e continua pesquisável pelo nome e pela descrição. |
 
 ## Arquitetura
@@ -191,7 +194,10 @@ contagens de todas as facetas 18 ms (`CountsAll`, uma passada em vez de uma por 
 
 **Filtros com facetas "estilo e-commerce".** A contagem de um grupo ignora a própria seleção do grupo, mas respeita
 os outros grupos e o texto. Categoria e subcategoria formam um grupo só. As variantes que a IA escreve ("Veículo",
-"Veículos", "Veiculo") viram uma chave só (`CategoryNormalizer`); o rótulo é a forma mais frequente.
+"Veículos", "Veiculo", "Pia"/"Pias", "Móvel"/"Móveis", "Portão"/"Portões") viram uma chave só (`CategoryNormalizer`,
+cada palavra no singular); o rótulo é a forma mais frequente. Palavras que já terminam em "s" no singular ("gás",
+"ônibus", "lápis", "tênis", "pires") ficam como estão; na dúvida a regra não junta (duas entradas na árvore incomodam
+menos que misturar categorias diferentes).
 
 **Busca híbrida.** O texto aparece na hora, pontuado por onde a palavra casou (nome > etiqueta > categoria >
 material/cor/ambiente > descrição). Em paralelo a busca por IA devolve um ranking semântico dentro do conjunto que

@@ -354,8 +354,10 @@ public static class Hygiene
             foreach (var (element, step) in elements)
                 if (element is null)
                     throw new InvalidOperationException($"O material {step.Old} não existe mais. Atualize a lista.");
+            // Temporary names carry a fresh id so they never collide with a material that already exists.
+            var stamp = Guid.NewGuid().ToString("N")[..8];
             for (var i = 0; i < elements.Count; i++)
-                elements[i].Element.Name = $"__gb_tmp_{i}";
+                elements[i].Element.Name = $"__gb_tmp_{stamp}_{i}";
             foreach (var (element, step) in elements)
                 element.Name = step.New;
             transaction.Commit();

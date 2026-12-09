@@ -20,6 +20,9 @@ public sealed record EditedRender(GeneratedRender Render, EditCheckResult? Check
 /// <summary>Os passos de um render, sem Revit: montar as camadas, gravar o pacote, chamar o modelo de imagem, editar um objeto.</summary>
 public static class RenderJob
 {
+    /// <summary>O clay com contornos, a imagem que o modo fiel manda para a IA (fica solto na pasta, fora do pacote).</summary>
+    public const string GuideName = "clay_guide.png";
+
     public static (int Width, int Height) Resolution(RenderQuality quality, double aspect)
     {
         var longSide = quality.PassLongSide();
@@ -62,6 +65,7 @@ public static class RenderJob
         File.WriteAllBytes(Path.Combine(folder, RenderBundle.ColorIdName), Png.Encode(passes.Layers.ColorId));
         File.WriteAllBytes(Path.Combine(folder, RenderBundle.DepthName), Png.Encode(passes.Layers.Depth));
         File.WriteAllBytes(Path.Combine(folder, RenderBundle.BackgroundName), Png.Encode(passes.Layers.Background));
+        if (passes.Layers.Guide is { } guide) File.WriteAllBytes(Path.Combine(folder, GuideName), Png.Encode(guide));
         File.WriteAllText(Path.Combine(folder, RenderBundle.ManifestName), passes.Manifest.Manifest.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
         var zipPath = Path.Combine(folder, "render_bundle.zip");
         using (var stream = File.Create(zipPath)) RenderBundle.Write(stream, passes.Layers, passes.Manifest);
@@ -71,18 +75,57 @@ public static class RenderJob
         return zipPath;
     }
 
-    public static async Task<GeneratedRender> GenerateAsync(IAiGateway ai, string model, RenderPasses passes, RenderQuality quality, string folder, string? token = null, CancellationToken cancel = default)
+    /// <summary>
+    /// Gera o render. <paramref name="decoder"/> converte a resposta (PNG, JPEG ou WebP) em pixels para conferir se a geometria ficou no
+    /// lugar; sem ele so PNG e conferido. A nota da conferencia vai para o relatorio e para <see cref="RenderReport.GeometryScore"/>.
+    /// </summary>
+    public static async Task<GeneratedRender> GenerateAsync(IAiGateway ai, string model, RenderPasses passes, RenderQuality quality, string folder, string? token = null,
+        CancellationToken cancel = default, RenderFidelity fidelity = RenderFidelity.Strict, Func<byte[], RawImage?>? decoder = null)
     {
         if (string.IsNullOrWhiteSpace(model)) throw new AiException("Nenhum modelo de imagem foi escolhido. Abra \"Configurar IA\".");
         Directory.CreateDirectory(folder);
-        var request = RenderPrompt.Build(passes.Layers, passes.Manifest, quality);
-        var report = new RenderReport { Kind = "render", Model = model, Width = passes.Width, Height = passes.Height, ObjectCount = passes.Manifest.ObjectCount };
+        var request = RenderPrompt.Build(passes.Layers, passes.Manifest, quality, fidelity);
+        var report = new RenderReport
+        {
+            Kind = "render", Model = model, Width = passes.Width, Height = passes.Height, ObjectCount = passes.Manifest.ObjectCount,
+            Fidelity = fidelity == RenderFidelity.Strict ? "strict" : "all_layers",
+        };
         AddInputHashes(report, request);
         var timer = Stopwatch.StartNew();
         var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height), model);
         var image = await ai.GenerateImageAsync(model, request.Prompt, request.Images, aspect, quality.ToImageSize(), cancel).ConfigureAwait(false);
         report.DurationSeconds = Math.Round(timer.Elapsed.TotalSeconds, 2);
+        CheckGeometry(passes, image.Bytes, decoder, report);
         return Save(image, report, folder, "render", token);
+    }
+
+    /// <summary>Compara as bordas do render com os contornos do guia. Falha na decodificacao so deixa a nota de fora.</summary>
+    public static GeometryCheckResult? CheckGeometry(RenderPasses passes, byte[] renderBytes, Func<byte[], RawImage?>? decoder, RenderReport? report = null)
+    {
+        if (passes.Layers.Edges is not { } edges) return null;
+        try
+        {
+            decoder ??= bytes => { try { return Png.Decode(bytes); } catch (Exception) { return null; } };
+            var decoded = decoder(renderBytes);
+            if (decoded is not { Kind: PngKind.Rgb8 }) return null;
+            var resized = EditCheck.ResizeNearest(decoded, passes.Width, passes.Height);
+            var result = GeometryCheck.Evaluate(edges, passes.Width, passes.Height, resized);
+            if (result is not null && report is not null)
+            {
+                report.GeometryScore = result.Score;
+                var ratioOut = (double)decoded.Width / Math.Max(1, decoded.Height);
+                var ratioIn = (double)passes.Width / Math.Max(1, passes.Height);
+                if (Math.Abs(Math.Log(ratioOut / ratioIn)) > 0.03)
+                    report.Note = (report.Note is null ? "" : report.Note + " ") + $"O modelo devolveu {decoded.Width}x{decoded.Height}, outra proporcao: o enquadramento mudou.";
+                if (result.Verdict == GeometryVerdict.Poor)
+                    report.Note = (report.Note is null ? "" : report.Note + " ") + "Conferencia: o render nao segue os contornos do modelo (camera ou geometria mudaram).";
+            }
+            return result;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -94,14 +137,17 @@ public static class RenderJob
         string previousRenderMime = "image/png")
     {
         if (string.IsNullOrWhiteSpace(model)) throw new AiException("Nenhum modelo de imagem foi escolhido. Abra \"Configurar IA\".");
+        if (string.IsNullOrWhiteSpace(instruction)) throw new InvalidOperationException("Diga o que mudar no objeto selecionado.");
+        if (previousRender is null || previousRender.Length == 0) throw new InvalidOperationException("Gere um render antes de editar um objeto.");
+        if (EditAspectProblem(passes, model) is { } aspectProblem) throw new InvalidOperationException(aspectProblem);
         var ids = elementIds.ToHashSet();
         var indexes = Enumerable.Range(0, passes.Raster.Elements.Count).Where(i => ids.Contains(passes.Raster.Elements[i].Id)).ToList();
-        if (indexes.Count == 0) throw new InvalidOperationException("O objeto escolhido nao aparece na vista.");
+        if (indexes.Count == 0) throw new InvalidOperationException("O objeto escolhido não aparece no render atual (está escondido ou fora do enquadramento).");
         var mask = Layers.ObjectMask(passes.Raster, indexes);
-        if (!mask.Data.Any(v => v != 0)) throw new InvalidOperationException("O objeto escolhido nao tem pixels visiveis nesta vista.");
+        if (!mask.Data.Any(v => v != 0)) throw new InvalidOperationException("O objeto escolhido não tem pixels visíveis no render atual.");
 
         Directory.CreateDirectory(folder);
-        var request = RenderPrompt.BuildEdit(previousRender, mask, instruction, description, previousRenderMime);
+        var request = RenderPrompt.BuildEdit(previousRender, mask, instruction, description, previousRenderMime, passes.Layers.Guide);
         var report = new RenderReport { Kind = "edit", Model = model, Width = passes.Width, Height = passes.Height, EditedObject = description, ObjectCount = indexes.Count };
         AddInputHashes(report, request);
         var timer = Stopwatch.StartNew();
@@ -117,19 +163,83 @@ public static class RenderJob
             var after = decoder(image.Bytes);
             if (before is { Kind: PngKind.Rgb8 } && after is { Kind: PngKind.Rgb8 })
             {
-                before = EditCheck.ResizeNearest(before, passes.Width, passes.Height);
-                after = EditCheck.ResizeNearest(after, passes.Width, passes.Height);
-                check = EditCheck.Evaluate(before, after, mask);
+                // O modelo redesenha o quadro inteiro: fora da mascara volta o render anterior, dentro fica a edicao (borda suave).
+                var composed = EditComposite.Compose(before, after, mask);
+                var small = EditCheck.ResizeNearest(before, passes.Width, passes.Height);
+                var modelCheck = EditCheck.Evaluate(small, EditCheck.ResizeNearest(after, passes.Width, passes.Height), mask);
+                // Dentro: quanto do objeto mudou. Fora: so o que fica alem da borda suave da composicao (ali a imagem e a anterior).
+                var composedSmall = EditCheck.ResizeNearest(composed, passes.Width, passes.Height);
+                var inside = EditCheck.Evaluate(small, composedSmall, mask);
+                var outside = EditCheck.Evaluate(small, composedSmall, EditComposite.Footprint(mask, passes.Width, passes.Height, Math.Max(1, (int)Math.Ceiling(EditCompositeRadius(before, passes)))));
+                check = new EditCheckResult(inside.ChangedInside, outside.ChangedOutside, inside.ChangedInside >= 0.15 && outside.ChangedOutside <= 0.02);
+                image = new ImageResult(Png.Encode(composed), "image/png", image.Text);
+                report.Composited = true;
                 report.ChangedInsideMask = Math.Round(check.ChangedInside, 4);
                 report.ChangedOutsideMask = Math.Round(check.ChangedOutside, 4);
-                if (!check.Ok) report.Note = "Conferencia: a edicao nao ficou restrita a mascara (ou nao mudou o objeto). Confira a imagem.";
+                report.ModelChangedOutsideMask = Math.Round(modelCheck.ChangedOutside, 4);
+                if (check.ChangedInside < 0.15)
+                    report.Note = "Conferencia: o modelo quase nao mudou o objeto. Tente descrever a mudanca de outro jeito.";
+                else if (modelCheck.ChangedOutside > 0.02)
+                    report.Note = $"O modelo redesenhou {modelCheck.ChangedOutside:P0} da imagem fora do objeto; essa parte voltou a ser a do render anterior.";
             }
         }
         catch (Exception error) when (error is ArgumentException or InvalidDataException or NotSupportedException)
         {
             report.Note = "Nao foi possivel conferir a edicao: " + error.Message;
         }
+        // A edicao tambem pode deslocar a camera: a mesma nota de geometria do render vale para a imagem editada.
+        CheckGeometry(passes, image.Bytes, decoder, report);
         return new EditedRender(Save(image, report, folder, "edicao", token), check);
+    }
+
+    /// <summary>Raio da borda suave da composicao, convertido para os pixels dos passes.</summary>
+    private static double EditCompositeRadius(RawImage before, RenderPasses passes)
+        => Math.Max(2, Math.Round(Math.Max(before.Width, before.Height) * 0.003)) * passes.Width / (double)Math.Max(1, before.Width);
+
+    /// <summary>
+    /// A mascara de edicao tem a proporcao dos passes do render. Se o modelo da edicao so devolve outra proporcao (ex.: render no Gemini em
+    /// 16:9 e edicao no gpt-image, que so faz 3:2), a imagem volta esticada e a mascara nao cai no objeto. Devolve o motivo, ou null.
+    /// </summary>
+    public static string? EditAspectProblem(RenderPasses passes, string model)
+    {
+        var ratio = (double)passes.Width / Math.Max(1, passes.Height);
+        var label = SupportedAspectRatio(ratio, model);
+        if (Math.Abs(Math.Log(AspectOf(label) / ratio)) <= 0.03) return null;
+        return $"O render atual tem proporcao {SupportedAspectRatio(ratio)} e o modelo {model} so devolve {label}: a mascara nao ficaria sobre o objeto. "
+               + "Gere um render novo com este modelo antes de editar, ou volte ao modelo usado no render.";
+    }
+
+    /// <summary>Nome da pasta de saida padrao: "Projeto-Vista-aaaammdd-hhmm", sem chaves, caracteres invalidos nem nome longo demais.</summary>
+    public static string OutputFolderName(string projectName, string viewName, DateTime when)
+    {
+        var raw = $"{projectName}-{viewName}-{when:yyyyMMdd-HHmm}";
+        var invalid = Path.GetInvalidFileNameChars();
+        var clean = new string(raw.Replace("{", "").Replace("}", "").Select(c => invalid.Contains(c) || c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' ? '_' : c).ToArray()).Trim();
+        // O Windows ignora ponto e espaco no fim do nome da pasta; caminhos longos estouram o limite de 260 caracteres.
+        var stamp = $"-{when:yyyyMMdd-HHmm}";
+        if (clean.Length > 80) clean = clean[..(80 - stamp.Length)].TrimEnd(' ', '.', '-', '_') + stamp;
+        clean = clean.TrimEnd(' ', '.');
+        return clean.Length == 0 ? "render" + stamp : clean;
+    }
+
+    /// <summary>Confere a pasta de saida digitada. Devolve o caminho completo ou o motivo (em <paramref name="problem"/>) de nao servir.</summary>
+    public static string? ResolveOutputFolder(string? text, out string? problem)
+    {
+        problem = null;
+        var value = (text ?? "").Trim().Trim('"').Trim();
+        if (value.Length == 0) { problem = "Escolha a pasta de saída (em \"Mais opções\")."; return null; }
+        if (!Path.IsPathFullyQualified(value)) { problem = $"A pasta de saída precisa ser um caminho completo, como C:\\Renders (está \"{value}\")."; return null; }
+        if (value.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || value.IndexOfAny(['<', '>', '"', '|', '?', '*']) >= 0 || value.LastIndexOf(':') > 1)
+        {
+            problem = $"A pasta de saída tem caracteres que o Windows não aceita: \"{value}\".";
+            return null;
+        }
+        try { return Path.GetFullPath(value); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            problem = $"A pasta de saída não é válida: \"{value}\".";
+            return null;
+        }
     }
 
     private static readonly (string Label, double Ratio)[] GeminiAspectRatios =

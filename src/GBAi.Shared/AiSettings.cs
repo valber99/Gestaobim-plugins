@@ -156,6 +156,55 @@ public sealed class AiSettings
         || model.StartsWith("imagen", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
+    /// Como um modelo de imagem se sai no render a partir do Revit: Recommended mantem a geometria melhor, Fast e mais barato e solto,
+    /// FreeStyle trata a imagem so como inspiracao (costuma mudar a cena), Unusable nao recebe imagem nenhuma.
+    /// </summary>
+    public enum ImageModelFit { Recommended, Good, Fast, FreeStyle, Unusable }
+
+    public static ImageModelFit ClassifyImageModel(string model)
+    {
+        var m = (model ?? "").Trim().ToLowerInvariant();
+        if (m.Length == 0) return ImageModelFit.Good;
+        if (IsTextToImageOnly(m)) return ImageModelFit.Unusable;
+        if (m.StartsWith("dall-e") || m.Contains("midjourney") || m.Contains("ideogram") || m.Contains("recraft")
+            || m.StartsWith("soul") || m.Contains("kolors") || m.Contains("hidream"))
+            return ImageModelFit.FreeStyle;
+        if (IsNanoBanana3(m)) return ImageModelFit.Recommended;
+        if (m.Contains("mini") || m.Contains("flash") || m.Contains("lite") || m.Contains("schnell") || m == "nano_banana")
+            return ImageModelFit.Fast;
+        if (m.StartsWith("gpt-image-2") || m.StartsWith("gpt-image-1.5") || (m.Contains("pro") && (m.Contains("gemini") || m.Contains("banana")))
+            || m.Contains("kontext") || m.Contains("seedream-4") || m.Contains("seedream_4"))
+            return ImageModelFit.Recommended;
+        return ImageModelFit.Good;
+    }
+
+    /// <summary>Nano Banana 3 (gemini-nano-banana-3): o modelo de imagem mais novo do Google e o mais fiel ao editar com referencia.</summary>
+    public static bool IsNanoBanana3(string model)
+    {
+        var m = (model ?? "").ToLowerInvariant().Replace('_', '-');
+        return m.Contains("nano-banana-3") && !m.Contains("lite");
+    }
+
+    /// <summary>Texto curto que vai ao lado do nome do modelo no seletor.</summary>
+    public static string ImageModelHint(ImageModelFit fit) => fit switch
+    {
+        ImageModelFit.Recommended => "recomendado · mais fiel",
+        ImageModelFit.Fast => "rápido · menos fiel",
+        ImageModelFit.FreeStyle => "estilo livre · muda a cena",
+        ImageModelFit.Unusable => "não usa a geometria",
+        _ => "",
+    };
+
+    /// <summary>Ordena modelos de imagem do mais indicado para o render ao menos indicado.</summary>
+    public static IReadOnlyList<string> RankImageModels(IEnumerable<string> models) =>
+        models.Where(m => !string.IsNullOrWhiteSpace(m))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(m => (int)ClassifyImageModel(m))
+            .ThenByDescending(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase) || m.Contains("banana", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(m => m, StringComparer.OrdinalIgnoreCase)   // versao mais nova primeiro (gemini-3 antes de gemini-2.5)
+            .ToList();
+
+    /// <summary>
     /// Valida o modelo escolhido para o render e devolve um aviso curto (ou null se estiver tudo certo).
     /// </summary>
     public static string? ImageModelWarning(string? model, IReadOnlyList<string>? availableModels = null, bool hasOpenAiKey = false)
@@ -177,7 +226,8 @@ public sealed class AiSettings
     public static string PickModel(IReadOnlyList<string> models, bool image, bool hasOpenAiKey = true)
     {
         if (image)
-            return models.FirstOrDefault(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase)
+            return models.FirstOrDefault(IsNanoBanana3)
+                   ?? models.FirstOrDefault(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase)
                                               && m.Contains("image", StringComparison.OrdinalIgnoreCase)
                                               && m.Contains("pro", StringComparison.OrdinalIgnoreCase))
                    ?? models.FirstOrDefault(m => m.Contains("gemini", StringComparison.OrdinalIgnoreCase)

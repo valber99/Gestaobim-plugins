@@ -120,7 +120,7 @@ public class RenderJobTests : IDisposable
         var passes = Passes();
         var output = Png.Encode(new RawImage(8, 8, PngKind.Rgb8, new byte[8 * 8 * 3]));
         var ai = new ScriptedImageAi((_, _) => new ImageResult(output, "image/png", "feito com token tok-segredo-0123456789"));
-        var result = await RenderJob.GenerateAsync(ai, "img", passes, RenderQuality.TwoK, _folder, "tok-segredo-0123456789");
+        var result = await RenderJob.GenerateAsync(ai, "img", passes, RenderQuality.TwoK, _folder, "tok-segredo-0123456789", fidelity: RenderFidelity.AllLayers);
         Assert.Equal(output, File.ReadAllBytes(result.ImagePath));
         Assert.EndsWith(".png", result.ImagePath);
         var call = Assert.Single(ai.Calls);
@@ -135,6 +135,39 @@ public class RenderJobTests : IDisposable
         Assert.Equal(RenderBundle.Sha256(output), json["OutputSha256"]!.ToString());
         Assert.Equal(RenderBundle.Sha256(Png.Encode(passes.Layers.ColorId)), json["InputSha256"]!["1 color_id"]!.ToString());
         Assert.True(json["InputSha256"]!["prompt"] is not null);
+    }
+
+    [Fact]
+    public async Task StrictGenerateSendsOnlyTheGuideAndScoresTheGeometry()
+    {
+        var passes = Passes();
+        // "IA" fiel: devolve o proprio guia (todos os contornos no lugar).
+        var ai = new ScriptedImageAi((_, _) => new ImageResult(Png.Encode(passes.Layers.Guide!), "image/png", null));
+        var result = await RenderJob.GenerateAsync(ai, "img", passes, RenderQuality.TwoK, _folder);
+        var call = Assert.Single(ai.Calls);
+        Assert.Equal("0 clay_guide", call.Images[0].Label);
+        Assert.DoesNotContain(call.Images, i => i.Label.Contains("color_id") || i.Label.Contains("depth"));
+        Assert.DoesNotContain("mask_color", call.Prompt);
+        Assert.Equal("strict", result.Report.Fidelity);
+        Assert.True(result.Report.GeometryScore >= GeometryCheck.GoodScore, $"nota {result.Report.GeometryScore}");
+    }
+
+    [Fact]
+    public async Task AShiftedRenderGetsALowGeometryScore()
+    {
+        var passes = Passes();
+        var guide = passes.Layers.Guide!;
+        var shifted = new byte[guide.Data.Length];
+        Array.Fill(shifted, (byte)200);
+        var dx = guide.Width / 8;
+        var dy = guide.Height / 10;
+        for (var y = 0; y < guide.Height - dy; y++)
+            for (var x = 0; x < guide.Width - dx; x++)
+                Buffer.BlockCopy(guide.Data, (y * guide.Width + x) * 3, shifted, ((y + dy) * guide.Width + x + dx) * 3, 3);
+        var ai = new ScriptedImageAi((_, _) => new ImageResult(Png.Encode(new RawImage(guide.Width, guide.Height, PngKind.Rgb8, shifted)), "image/png", null));
+        var result = await RenderJob.GenerateAsync(ai, "img", passes, RenderQuality.TwoK, _folder);
+        Assert.True(result.Report.GeometryScore < GeometryCheck.PartialScore, $"nota {result.Report.GeometryScore}");
+        Assert.Contains("contornos", result.Report.Note);
     }
 
     [Fact]
@@ -177,14 +210,16 @@ public class RenderJobTests : IDisposable
     }
 
     [Fact]
-    public async Task EditNotesWhenTheModelChangedTheWholePicture()
+    public async Task EditDiscardsWhatTheModelChangedOutsideTheObject()
     {
         var passes = Passes();
         var previous = Png.Encode(new RawImage(passes.Width, passes.Height, PngKind.Rgb8, Enumerable.Repeat((byte)120, passes.Width * passes.Height * 3).ToArray()));
         var ai = new ScriptedImageAi((_, _) => new ImageResult(Png.Encode(new RawImage(passes.Width, passes.Height, PngKind.Rgb8, Enumerable.Repeat((byte)230, passes.Width * passes.Height * 3).ToArray())), "image/png", null));
         var edited = await RenderJob.EditAsync(ai, "img", passes, previous, [482910], "tecido azul", "a poltrona", RenderQuality.OneK, _folder);
-        Assert.False(edited.Check!.Ok);
-        Assert.Contains("nao ficou restrita", edited.Render.Report.Note);
+        // O modelo pintou o quadro inteiro: so a area do objeto fica, o resto volta a ser o render anterior.
+        Assert.True(edited.Check!.Ok, $"dentro {edited.Check.ChangedInside:P0}, fora {edited.Check.ChangedOutside:P2}");
+        Assert.True(edited.Render.Report.ModelChangedOutsideMask > 0.9);
+        Assert.Contains("voltou a ser a do render anterior", edited.Render.Report.Note);
     }
 
     [Fact]

@@ -31,7 +31,9 @@ Aba **Gestão BIM**, painel **Exportar DWG**:
 ### A janela de exportação
 
 - **Lista:** folhas (ou vistas) em ordem natural (A2 vem antes de A10), com busca por número, nome ou tipo.
-  **Marcar todas** marca as que estão visíveis na busca.
+  **Marcar todas** marca as que estão visíveis na busca; **Desmarcar todas** desmarca tudo, inclusive o que a busca
+  esconde. Selecione várias linhas (Shift ou Ctrl) e tecle **Espaço** para marcar ou desmarcar todas de uma vez. Um
+  projeto sem folhas, ou uma busca sem resultado, mostra um aviso no lugar da lista.
 - **Resultado:** por padrão, **um só desenho com um layout por folha**. Cada layout é o espaço de papel que o Revit
   exporta para a folha (carimbo, tabelas, notas, legendas e as viewports), e o model space junta as vistas de todas
   as folhas, lado a lado. As outras opções na janela são tudo no model space (sem layouts), um só layout com todas as folhas
@@ -51,17 +53,21 @@ Aba **Gestão BIM**, painel **Exportar DWG**:
   exportadas mescladas na folha, mesmo que a configuração escolhida as exporte como referências externas (xref):
   esses arquivos ficariam numa pasta temporária e o desenho perderia as vistas. As imagens que o Revit grava ao lado
   do DWG (logos, renders) são copiadas para a pasta de destino junto com o desenho.
-- **Pasta de destino** e **Abrir a pasta ao terminar**. As escolhas ficam salvas em `%APPDATA%\GestaoBIM\DwgExport`.
+- **Pasta de destino** (caminho completo, como `C:\Projetos\DWG` ou `\\servidor\pasta`) e **Abrir a pasta ao terminar**. As escolhas ficam salvas em `%APPDATA%\GestaoBIM\DwgExport`.
 
 ### Nomes de arquivos e erros
 
 - Acentos são removidos e `\ / : * ? " < > |` viram `_`. Nome vazio vira "Export". Nomes repetidos ganham `_2`, `_3`.
+  Nomes que o Windows reserva para dispositivos (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`) ganham `_`.
+- O nome do projeto vem do título do documento sem o `.rvt`; pontos no nome (por exemplo "Casa v1.2") são mantidos.
 - O caminho completo é conferido **antes** de exportar. Se passar de 259 caracteres, o plugin oferece a Área de
   Trabalho, numa pasta com o nome do projeto; se ainda ficar longo, lista os arquivos e pede para encurtar.
 - Arquivo que já existe: pergunta "Deseja sobrescrever?".
 - Uma folha que falha não derruba as outras: o resumo no fim lista as falhas.
 - O Revit deixa um arquivo `.pcp` (configuração de plotagem) ao lado de cada exportação; o plugin o remove, a menos que
-  você já tivesse um com o mesmo nome. Um arquivo existente que você aceitou sobrescrever é apagado antes de exportar.
+  você já tivesse um com o mesmo nome. Um arquivo existente que você aceitou sobrescrever só é substituído depois que o
+  Revit exporta o novo; se a exportação falhar, o arquivo anterior volta. Se o desenho único estiver aberto no AutoCAD,
+  o resumo pede para fechá-lo e os arquivos individuais são guardados.
 - Se a mesclagem falhar, os arquivos que o Revit já exportou são guardados na pasta `<projeto> - individuais`, para
   você nunca perder o trabalho.
 - Uma janela de andamento mostra qual folha está sendo exportada. Como a API do Revit só roda na thread do próprio
@@ -97,10 +103,11 @@ build/revit-selftest-dwg.ps1   autoteste dentro do Revit (ver "Testes")
 
 | Arquivo | Papel |
 |---|---|
-| `Core/Naming.cs` | Nomes de arquivo seguros, nomes únicos, limite de caminho, ordem natural |
+| `Core/Naming.cs` | Nomes de arquivo seguros, nomes únicos, limite de caminho, nome do projeto, validação da pasta de destino, ordem natural |
 | `Core/MergePlanner.cs` | Posiciona as vistas lado a lado no model space, ajusta o papel ao padrão A0 a A4 e monta os comandos do `cadcraft-cli` para cada modo: copiar o espaço de papel de cada folha, a página, a limpeza dos layouts vazios. Divide mesclagens longas em várias execuções (`PlanRuns`) |
 | `Core/CadcraftOutput.cs` | Lê o que o `cadcraft-cli` imprime: limites do desenho, resumo, perdas avisadas, o layout da folha (`INSUNITS` e `layout.list`) e as viewports |
-| `Core/Settings.cs` | Configurações em JSON, pacote `.zip` de configurações com manifesto, caminhos |
+| `Core/Settings.cs` | Configurações em JSON (corrige valores nulos ou inválidos ao ler), pacote `.zip` de configurações com manifesto, caminhos |
+| `Core/ExportSummary.cs` | Texto do resumo no fim da exportação (arquivos, layouts, perdas e problemas) |
 | `Core/Updates.cs` | Aviso de atualização; considera as tags `v*` do instalador único |
 | `Revit/SheetSource.cs` | Folhas e vistas exportáveis; papel e canto de cada folha, lidos do carimbo |
 | `Revit/ExportService.cs` | Plano (nomes, conflitos, caminhos longos), exportação pelo motor do Revit (vistas sempre mescladas ao juntar) e cópia das imagens |

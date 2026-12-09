@@ -36,7 +36,52 @@ public static class FileNamer
         }
 
         var clean = builder.ToString().Normalize(NormalizationForm.FormC).Trim().TrimEnd('.', ' ');
-        return clean.Length == 0 ? EmptyName : clean;
+        if (clean.Length == 0) return EmptyName;
+        // CON, PRN, AUX, NUL, COM1-9 and LPT1-9 are devices on Windows, also with an extension ("NUL.dwg"): no file can have those names.
+        if (!IsReservedDeviceName(clean)) return clean;
+        var dot = clean.IndexOf('.');
+        return dot < 0 ? clean + "_" : clean[..dot] + "_" + clean[dot..];
+    }
+
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    private static bool IsReservedDeviceName(string name)
+    {
+        var dot = name.IndexOf('.');
+        return ReservedDeviceNames.Contains((dot < 0 ? name : name[..dot]).TrimEnd(' '));
+    }
+
+    /// <summary>
+    /// The project's name from the Revit document title. Revit includes ".rvt" only when Windows shows file extensions,
+    /// so only a Revit extension is removed: "Casa v1.2" keeps its ".2".
+    /// </summary>
+    public static string ProjectName(string? title)
+    {
+        var name = (title ?? "").Trim();
+        foreach (var extension in new[] { ".rvt", ".rte", ".rfa", ".rft" })
+            if (name.EndsWith(extension, StringComparison.OrdinalIgnoreCase)) name = name[..^extension.Length].TrimEnd();
+        return name.Length == 0 ? "Projeto" : name;
+    }
+
+    /// <summary>
+    /// Why <paramref name="folder"/> cannot be the export destination, or null when it can. A relative path would
+    /// depend on Revit's working folder, so only a full path (drive or network share) is accepted.
+    /// </summary>
+    public static string? FolderProblem(string? folder)
+    {
+        var path = (folder ?? "").Trim();
+        if (path.Length == 0) return "Escolha a pasta de destino.";
+        if (path.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || path.IndexOfAny(['*', '?', '"', '<', '>', '|']) >= 0)
+            return "A pasta de destino tem caracteres que o Windows não aceita.";
+        if (!Path.IsPathFullyQualified(path))
+            return @"Informe o caminho completo da pasta, por exemplo C:\Projetos\DWG.";
+        if (File.Exists(path)) return "O caminho de destino é um arquivo, não uma pasta.";
+        return null;
     }
 
     public static string ForSheet(string? number, string? name, NamePattern pattern)

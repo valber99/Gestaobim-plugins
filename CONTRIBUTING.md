@@ -9,14 +9,6 @@ Toda contribuição é bem-vinda — desde relatos de bugs e sugestões de melho
 - **Sugerir melhorias**: abra uma [Issue de sugestão](https://github.com/valber99/Gestaobim-plugins/issues/new?template=feature_request.yml) ou inicie uma conversa em [Discussions](https://github.com/valber99/Gestaobim-plugins/discussions).
 - **Enviar código (Pull Request)**: faça um fork, crie uma branch focada na mudança e abra um Pull Request.
 
-## GB Elétrico (plugin local)
-
-O **GB Elétrico** é mantido fora deste repositório e **não deve ser enviado ao GitHub**. Não faça merge, push,
-release, `git add -f` nem inclua os arquivos dele em documentação sem autorização escrita do responsável. A regra
-completa e a lista de caminhos estão em [`docs/GB-ELETRICO-LOCAL.md`](docs/GB-ELETRICO-LOCAL.md).
-
----
-
 ## Preparando o ambiente
 
 Você **não precisa ter o Revit instalado** para compilar os plugins ou rodar os testes unitários: a API do Revit vem via NuGet (`Nice3point.Revit.Api`).

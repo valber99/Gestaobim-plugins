@@ -33,14 +33,14 @@ public static class Flows
         }
         catch (Exception error)
         {
-            Dialogs.Alert($"Nao foi possivel selecionar a face.\n\n{error.Message}", title);
+            Dialogs.Alert($"Não foi possível selecionar a face.\n\n{error.Message}", title);
             return;
         }
 
         var material = MaterialServices.GetMaterialFromFace(doc, reference);
         if (material is null)
         {
-            Dialogs.Alert("A face selecionada nao possui um material editavel.", title);
+            Dialogs.Alert("A face selecionada não tem um material editável.", title);
             return;
         }
         var request = MaterialEditorWindow.Show(uidoc, material, modeless);
@@ -90,7 +90,7 @@ public static class Flows
             var available = Unique(TypeLayers.AllCompoundTypes(doc), t => $"{t.Category?.Name ?? ""} : {t.Name}");
             if (available.Count == 0)
             {
-                Dialogs.Alert("O projeto nao tem tipos de parede, piso, cobertura ou forro.", ApplyTitle);
+                Dialogs.Alert("O projeto não tem tipos de parede, piso, cobertura ou forro com camadas.", ApplyTitle);
                 return;
             }
             var names = Dialogs.SelectFromList(Sorted(available.Keys), ApplyTitle, multiple: true, "Escolher camadas");
@@ -99,7 +99,7 @@ public static class Flows
         }
 
         var layers = Unique(TypeLayers.Layers(doc, types), l => l.Display);
-        var chosenLayers = Dialogs.SelectFromList(Sorted(layers.Keys), "Camadas que receberao o material", multiple: true, "Escolher material");
+        var chosenLayers = Dialogs.SelectFromList(Sorted(layers.Keys), "Camadas que receberão o material", multiple: true, "Escolher material");
         if (chosenLayers.Count == 0) return;
         var rows = chosenLayers.Select(n => layers[n]).ToList();
 
@@ -128,7 +128,7 @@ public static class Flows
             }
             catch (Exception error)
             {
-                Dialogs.Alert($"Nao foi possivel carregar o favorito.\n\n{error.Message}", ApplyTitle);
+                Dialogs.Alert($"Não foi possível carregar o favorito.\n\n{error.Message}", ApplyTitle);
                 return;
             }
         }
@@ -149,7 +149,7 @@ public static class Flows
         }
         var message = $"{result.Changed} camada(s) agora usam {target.Name}.";
         if (result.Failures.Count > 0)
-            message += "\n\nNao alterados:\n" + string.Join("\n", result.Failures);
+            message += "\n\nNão alterados:\n" + string.Join("\n", result.Failures);
         Dialogs.Alert(message, ApplyTitle);
     }
 

@@ -77,7 +77,7 @@ public sealed class UserStore
                 held = true; // o dono anterior travou; o arquivo e gravado de forma atomica, entao esta integro
             }
             if (!held)
-                throw new IOException("Os dados do usuario estao em uso por outra janela do Revit. Tente novamente em instantes.");
+                throw new IOException("Os dados do usuário estão em uso por outra janela do Revit. Tente novamente em instantes.");
             try
             {
                 var data = Read();
@@ -113,7 +113,7 @@ public sealed class UserStore
     public void CreateCollection(string name)
     {
         name = name.Trim();
-        if (name.Length == 0) throw new ArgumentException("De um nome para a colecao.");
+        if (name.Length == 0) throw new ArgumentException("Dê um nome para a coleção.");
         Locked(d =>
         {
             if (!d.Collections.ContainsKey(name)) d.Collections[name] = [];

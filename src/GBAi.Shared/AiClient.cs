@@ -24,6 +24,9 @@ public sealed record ModelInfo(string Id, string OwnedBy);
 /// <summary>Uma imagem a enviar ao modelo, com um rotulo que o prompt cita ("clay", "mask", "ref_1"...).</summary>
 public sealed record ImagePart(string Label, string MimeType, byte[] Bytes);
 
+/// <summary>Uma mensagem de conversa (system, user, assistant) com imagens opcionais para visao/referencia.</summary>
+public sealed record ChatMessage(string Role, string Content, IReadOnlyList<ImagePart>? Images = null);
+
 /// <summary>O resultado de uma geracao de imagem.</summary>
 public sealed record ImageResult(byte[] Bytes, string MimeType, string? Text);
 
@@ -34,6 +37,14 @@ public interface IAiGateway
 
     /// <summary>Texto para texto (planejar). Devolve o conteudo da resposta.</summary>
     Task<string> ChatAsync(string model, string system, string user, CancellationToken cancel = default);
+
+    /// <summary>Conversa multi-turno com suporte opcional a imagens (referencias, plantas, paginas de PDF).</summary>
+    Task<string> ChatMessagesAsync(string model, IReadOnlyList<ChatMessage> messages, double temperature = 0.2, CancellationToken cancel = default)
+    {
+        var sys = string.Join("\n\n", messages.Where(m => m.Role == "system").Select(m => m.Content));
+        var usr = string.Join("\n\n", messages.Where(m => m.Role != "system").Select(m => $"{m.Role}: {m.Content}"));
+        return ChatAsync(model, sys, usr, cancel);
+    }
 
     /// <summary>Imagens e texto para uma imagem (render, edicao).</summary>
     Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default);
@@ -81,15 +92,46 @@ public sealed class AiClient : IAiGateway, IDisposable
         return result;
     }
 
-    public async Task<string> ChatAsync(string model, string system, string user, CancellationToken cancel = default)
+    public async Task<string> ChatAsync(string model, string system, string user, CancellationToken cancel = default) =>
+        await ChatMessagesAsync(
+            model,
+            [new ChatMessage("system", system), new ChatMessage("user", user)],
+            temperature: 0.1,
+            cancel: cancel).ConfigureAwait(false);
+
+    public async Task<string> ChatMessagesAsync(string model, IReadOnlyList<ChatMessage> messages, double temperature = 0.2, CancellationToken cancel = default)
     {
+        var arr = new JsonArray();
+        foreach (var msg in messages)
+        {
+            if (msg.Images is { Count: > 0 })
+            {
+                var parts = new JsonArray();
+                if (!string.IsNullOrEmpty(msg.Content))
+                    parts.Add(new JsonObject { ["type"] = "text", ["text"] = msg.Content });
+                foreach (var img in msg.Images)
+                {
+                    if (!string.IsNullOrWhiteSpace(img.Label))
+                        parts.Add(new JsonObject { ["type"] = "text", ["text"] = $"[{img.Label}]" });
+                    var dataUrl = $"data:{img.MimeType};base64,{Convert.ToBase64String(img.Bytes)}";
+                    parts.Add(new JsonObject
+                    {
+                        ["type"] = "image_url",
+                        ["image_url"] = new JsonObject { ["url"] = dataUrl },
+                    });
+                }
+                arr.Add(new JsonObject { ["role"] = msg.Role, ["content"] = parts });
+            }
+            else
+            {
+                arr.Add(new JsonObject { ["role"] = msg.Role, ["content"] = msg.Content });
+            }
+        }
         var body = new JsonObject
         {
             ["model"] = model,
-            ["temperature"] = 0.1,
-            ["messages"] = new JsonArray(
-                new JsonObject { ["role"] = "system", ["content"] = system },
-                new JsonObject { ["role"] = "user", ["content"] = user }),
+            ["temperature"] = temperature,
+            ["messages"] = arr,
         };
         var node = await SendAsync(HttpMethod.Post, "/v1/chat/completions", body, cancel).ConfigureAwait(false);
         var content = node?["choices"]?[0]?["message"]?["content"];

@@ -130,7 +130,17 @@ public static class Palette
 }
 
 /// <summary>As quatro camadas, ja em imagens.</summary>
-public sealed record RenderLayers(RawImage Clay, RawImage ColorId, RawImage Depth, RawImage Background, ColorAssignment Colors);
+public sealed record RenderLayers(RawImage Clay, RawImage ColorId, RawImage Depth, RawImage Background, ColorAssignment Colors)
+{
+    /// <summary>
+    /// O clay com os contornos de cada elemento, quina e silhueta desenhados em escuro: a imagem que o modo fiel manda sozinha
+    /// para a IA. Sem os contornos o cinza chapado deixa o modelo "adivinhar" onde acaba uma parede e comeca outra.
+    /// </summary>
+    public RawImage? Guide { get; init; }
+
+    /// <summary>Os pixels de contorno do guia (true = linha), para conferir se o render respeitou a geometria.</summary>
+    public bool[]? Edges { get; init; }
+}
 
 public static class Layers
 {
@@ -142,7 +152,53 @@ public static class Layers
     {
         var visible = raster.Coverage().Keys.ToHashSet();
         var colors = Palette.Assign(raster.Elements, visible, grouping, background);
-        return new RenderLayers(Clay(raster), ColorId(raster, colors), Depth(raster), BackgroundMask(raster), colors);
+        var edges = EdgeMask(raster);
+        return new RenderLayers(Clay(raster), ColorId(raster, colors), Depth(raster), BackgroundMask(raster), colors)
+        {
+            Guide = Guide(raster, edges),
+            Edges = edges,
+        };
+    }
+
+    /// <summary>
+    /// Contornos da cena: troca de elemento (inclui a silhueta contra o fundo) e troca de face dentro do elemento (quina de uma parede,
+    /// onde o sombreamento muda). A linha pega um pixel de cada lado da borda.
+    /// </summary>
+    public static bool[] EdgeMask(RasterResult r)
+    {
+        int w = r.Width, h = r.Height;
+        var edges = new bool[w * h];
+        bool Differs(int a, int b)
+        {
+            var ea = r.Element[a];
+            var eb = r.Element[b];
+            if (ea != eb) return true;
+            if (ea < 0) return false;
+            // Profundidade nao entra: num piso rasante ela salta de linha para linha e o guia virava uma faixa preta.
+            return Math.Abs(r.Shade[a] - r.Shade[b]) > 14;
+        }
+        for (var y = 0; y < h; y++)
+            for (var x = 0; x < w; x++)
+            {
+                var i = y * w + x;
+                if (x + 1 < w && Differs(i, i + 1)) { edges[i] = true; edges[i + 1] = true; }
+                if (y + 1 < h && Differs(i, i + w)) { edges[i] = true; edges[i + w] = true; }
+            }
+        return edges;
+    }
+
+    /// <summary>O clay com os contornos em grafite: geometria legivel como um desenho a traco sobre a massa sombreada.</summary>
+    public static RawImage Guide(RasterResult r, bool[]? edges = null)
+    {
+        edges ??= EdgeMask(r);
+        var clay = Clay(r);
+        var data = clay.Data;
+        for (var i = 0; i < edges.Length; i++)
+        {
+            if (!edges[i]) continue;
+            data[i * 3] = data[i * 3 + 1] = data[i * 3 + 2] = 38;
+        }
+        return new RawImage(r.Width, r.Height, PngKind.Rgb8, data);
     }
 
     /// <summary>Base sombreada em tons de cinza, fundo claro. A geometria aqui e a que a IA nao pode alterar.</summary>

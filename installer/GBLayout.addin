@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>GB Layout</Name>
+    <Assembly>GBLayout\GBLayout.dll</Assembly>
+    <AddInId>9B4F2C18-7E3A-4D62-A51C-8E2D4F7B9012</AddInId>
+    <FullClassName>Gestaobim.Layout.Addin.App</FullClassName>
+    <VendorId>GBIM</VendorId>
+    <VendorDescription>Gestão BIM - github.com/valber99/Gestaobim-plugins</VendorDescription>
+  </AddIn>
+</RevitAddIns>

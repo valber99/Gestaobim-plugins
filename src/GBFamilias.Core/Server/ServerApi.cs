@@ -68,7 +68,12 @@ public sealed class ServerApi
             }
             catch (HttpRequestException error)
             {
-                throw new ServerUnavailableException($"Sem conexao com o servidor: {error.Message}");
+                throw new ServerUnavailableException($"Sem conexão com o servidor: {error.Message}");
+            }
+            catch (TaskCanceledException) when (!cancel.IsCancellationRequested)
+            {
+                // O HttpClient sinaliza o tempo esgotado como cancelamento; sem isso a interface diria "Cancelado."
+                throw new ServerUnavailableException("O servidor não respondeu a tempo.");
             }
             if (response.StatusCode == HttpStatusCode.Unauthorized && attempt == 0)
             {
@@ -126,7 +131,7 @@ public sealed class ServerApi
         }
         catch (HttpRequestException error)
         {
-            throw new ServerUnavailableException($"A conexao caiu durante o download: {error.Message}");
+            throw new ServerUnavailableException($"A conexão caiu durante o download: {error.Message}");
         }
     }
 
@@ -143,11 +148,11 @@ public sealed class ServerApi
         }
         catch (HttpRequestException error)
         {
-            throw new ServerUnavailableException($"A conexao caiu durante o download: {error.Message}");
+            throw new ServerUnavailableException($"A conexão caiu durante o download: {error.Message}");
         }
         catch (IOException error) when (error.InnerException is not null && !cancel.IsCancellationRequested)
         {
-            throw new ServerUnavailableException($"A conexao caiu durante o download: {error.InnerException.Message}");
+            throw new ServerUnavailableException($"A conexão caiu durante o download: {error.InnerException.Message}");
         }
     }
 
@@ -158,7 +163,7 @@ public sealed class ServerApi
     /// </summary>
     public async Task<long> DownloadFamilyAsync(string sha, string partPath, IProgress<(long done, long total)>? progress, CancellationToken cancel)
     {
-        if (sha.Length != 64 || sha.Any(c => !Uri.IsHexDigit(c))) throw new ArgumentException("SHA-256 invalido", nameof(sha));
+        if (sha.Length != 64 || sha.Any(c => !Uri.IsHexDigit(c))) throw new ArgumentException("SHA-256 inválido", nameof(sha));
         var existing = File.Exists(partPath) ? new FileInfo(partPath).Length : 0;
         var response = await GetAsync("/v1/rfa/" + sha.ToLowerInvariant(), existing, cancel).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable && existing > 0)
@@ -192,11 +197,11 @@ public sealed class ServerApi
             }
             catch (HttpRequestException error)
             {
-                throw new ServerUnavailableException($"A conexao caiu durante o download: {error.Message}");
+                throw new ServerUnavailableException($"A conexão caiu durante o download: {error.Message}");
             }
             catch (IOException error) when (error.InnerException is not null && !cancel.IsCancellationRequested)
             {
-                throw new ServerUnavailableException($"A conexao caiu durante o download: {error.InnerException.Message}");
+                throw new ServerUnavailableException($"A conexão caiu durante o download: {error.InnerException.Message}");
             }
         }
     }

@@ -91,10 +91,14 @@ public sealed class CardItem : Observable
             _favorite = value;
             Raise();
             Raise(nameof(StarText));
+            Raise(nameof(StarToolTip));
         }
     }
 
     public string StarText => _favorite ? "★" : "☆";
+
+    /// <summary>Dica (e nome para leitores de tela) da estrela: diz o que o clique vai fazer.</summary>
+    public string StarToolTip => _favorite ? "Remover das favoritas" : "Favoritar";
 
     /// <summary>Carrega no primeiro acesso: devolve null agora e avisa a interface quando a imagem chega.</summary>
     public ImageSource? Thumbnail

@@ -76,7 +76,7 @@ public sealed class DownloadManager(ServerApi api, string machineName)
     public async Task<DownloadResult> EnsureAsync(FamilyRecord record, string downloadsRoot, IProgress<DownloadProgress>? progress, CancellationToken cancel)
     {
         var final = FamiliasPaths.ResolveFamilyPath(downloadsRoot, record.RelPath)
-                    ?? throw new InvalidOperationException("O caminho da familia no catalogo e invalido.");
+                    ?? throw new InvalidOperationException("O caminho da família no catálogo é inválido.");
 
         Interlocked.Increment(ref _waiting);
         try
@@ -101,7 +101,7 @@ public sealed class DownloadManager(ServerApi api, string machineName)
                     await DownloadWithRetriesAsync(record, part, progress, cancel).ConfigureAwait(false);
                     if (string.Equals(Sha256OfFile(part), record.Sha, StringComparison.OrdinalIgnoreCase)) break;
                     File.Delete(part);
-                    if (integrityAttempt >= 1) throw new IntegrityException("O arquivo baixado nao confere com o catalogo (SHA-256 diferente), mesmo depois de baixar de novo.");
+                    if (integrityAttempt >= 1) throw new IntegrityException("O arquivo baixado não confere com o catálogo (SHA-256 diferente), mesmo depois de baixar de novo.");
                 }
             }
 

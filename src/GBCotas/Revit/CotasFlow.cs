@@ -118,17 +118,25 @@ public static class CotasFlow
         var applied = DimensionWriter.Apply(doc, view, extraction, chosen.Selected, activeRules);
         var solverAudit = DimSolver.Audit(new SolverResult(chosen.Selected, chosen.Result.Unplaced), extraction.Summary, activeRules);
         var audit = AuditWriter.Build(view.Name, extraction.Summary.Scale, chosen.Plan, chosen.Result, solverAudit, applied, extraction.Warnings);
-        AuditWriter.Save(audit);
+        // As cotas ja foram gravadas: falhar ao escrever o relatorio (pasta sem permissao, arquivo aberto) nao pode esconder isso.
+        string? auditProblem = null;
+        try { AuditWriter.Save(audit); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { auditProblem = error.Message; }
 
         var message = new StringBuilder();
-        message.AppendLine($"{applied.Created.Count} cadeia(s) de cotas criada(s) na vista \"{view.Name}\".");
+        message.AppendLine(applied.Created.Count > 0
+            ? $"{applied.Created.Count} cadeia(s) de cotas criada(s) na vista \"{view.Name}\"."
+            : $"Nenhuma cadeia de cotas foi criada na vista \"{view.Name}\".");
         if (applied.Failed.Count > 0)
         {
             message.AppendLine($"\n{applied.Failed.Count} não foi(ram) criada(s):");
             foreach (var f in applied.Failed) message.AppendLine($"  • {f.ChainId}: {f.Reason}");
         }
         foreach (var w in applied.Warnings) message.AppendLine("\n" + w);
-        message.AppendLine("\nPara desfazer, use Ctrl+Z (uma única operação). Relatório: " + CotasPaths.AuditFile);
+        if (applied.Created.Count > 0) message.AppendLine("\nPara desfazer, use Ctrl+Z (uma única operação).");
+        message.AppendLine(auditProblem is null
+            ? "\nRelatório: " + CotasPaths.AuditFile
+            : "\nNão consegui gravar o relatório (" + auditProblem + ").");
         Dialogs.Alert(message.ToString(), Title);
     }
 

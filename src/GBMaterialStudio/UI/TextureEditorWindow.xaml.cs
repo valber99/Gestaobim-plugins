@@ -24,13 +24,13 @@ public partial class TextureEditorWindow : Window
         _role = role;
         _state = MaterialServices.ReadTextureSlotData(doc, material, role);
         InitializeComponent();
-        Title = role switch
+        Title = "Gestão BIM | " + role switch
         {
-            TextureRole.Bump => "Textura bump",
+            TextureRole.Bump => "Textura de relevo",
             TextureRole.Cutout => "Textura de recorte",
-            TextureRole.Transparency => "Textura de transparencia",
+            TextureRole.Transparency => "Textura de transparência",
             _ => "Textura principal",
-        };
+        } + $" | {material.Name}";
         RefreshFields();
         BtnChangeSource.Click += (_, _) => OnChangeSource();
         SliderBrightness.ValueChanged += (_, _) => OnBrightness();
@@ -99,8 +99,9 @@ public partial class TextureEditorWindow : Window
     {
         var path = Dialogs.PickFile("jpg;png;bmp;tif;tga;exr;hdr", "Selecionar textura");
         if (path is null) return;
+        // Only previewed here: the file is written to the material when Aplicar is clicked.
+        ReadForm();
         _state.Path = path;
-        Changed = true;
         RefreshFields();
     }
 
@@ -123,7 +124,7 @@ public partial class TextureEditorWindow : Window
             return;
         }
         var reasons = Failures.Pop();
-        Dialogs.Alert("Nao foi possivel atualizar este slot de textura.\n\n" +
-                      (reasons.Count > 0 ? string.Join("\n", reasons) : "Motivo nao informado pelo Revit."), "Editor de textura");
+        Dialogs.Alert("Não foi possível atualizar esta textura.\n\n" +
+                      (reasons.Count > 0 ? string.Join("\n", reasons) : "Motivo não informado pelo Revit."), "Editor de textura");
     }
 }

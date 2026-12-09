@@ -35,7 +35,14 @@ public static class DimSolver
             foreach (var chain in group.OrderBy(c => c.Level))
             {
                 // Cadeia de ambiente e ancorada no retangulo do ambiente e desenhada PARA DENTRO dele.
-                var anchor = chain.Room is null ? view.Building : view.FindRoom(chain.Room)?.Box ?? view.Building;
+                // Sem o ambiente, a linha cairia na fachada virada para dentro do predio: melhor recusar com o motivo.
+                var room = chain.IsRoom ? view.FindRoom(chain.Room) : null;
+                if (chain.IsRoom && room is null)
+                {
+                    unplaced.Add(new UnplacedChain(chain, $"O ambiente \"{chain.Room}\" nao existe nesta vista."));
+                    continue;
+                }
+                var anchor = room?.Box ?? view.Building;
                 var (edge, sign) = Edge(chain.Side, anchor);
                 if (chain.IsRoom) sign = -sign;
                 var refs = new List<RefPoint>();

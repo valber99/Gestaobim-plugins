@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
@@ -311,6 +311,7 @@ public sealed class CatalogSyncTests : IDisposable
         PublishV1((1, "a"));
         var error = await Assert.ThrowsAsync<CatalogRejectedException>(() => _fx.Sync().PrepareAsync(Local, Temp, CancellationToken.None));
         Assert.Contains("mais antigo", error.Message);
+        Assert.Contains("O servidor ofereceu o catálogo", error.Message);
         Assert.Equal(5, CatalogSync.LocalVersion(Local));
     }
 
@@ -320,7 +321,8 @@ public sealed class CatalogSyncTests : IDisposable
         var db = _fx.NewDb("v1.sqlite", (1, "a"));
         _fx.PublishManifest(1, 1, _fx.PublishSnapshot(db, 1), badSignature: true);
         var error = await Assert.ThrowsAsync<CatalogRejectedException>(() => _fx.Sync().PrepareAsync(Local, Temp, CancellationToken.None));
-        Assert.Contains("assinatura", error.Message);
+        Assert.Contains("assinatura do catálogo NÃO confere", error.Message);
+        Assert.Contains("segurança", error.Message);
         Assert.Equal(2, _fx.Requests); // manifesto e assinatura; o snapshot nem foi pedido
         Assert.False(File.Exists(Local));
     }
@@ -342,6 +344,7 @@ public sealed class CatalogSyncTests : IDisposable
         _fx.Intercept = name => name == "catalog-1.sqlite.gz" ? CatalogFixture.Gzip("banco falso"u8.ToArray()) : null;
         var error = await Assert.ThrowsAsync<CatalogRejectedException>(() => _fx.Sync().PrepareAsync(Local, Temp, CancellationToken.None));
         Assert.Contains("hash", error.Message);
+        Assert.Contains("não confere", error.Message);
         Assert.False(File.Exists(Local));
         Assert.NotEmpty(real);
     }
@@ -378,7 +381,7 @@ public sealed class CatalogSyncTests : IDisposable
         var snap = _fx.PublishSnapshot(db, 1);
         _fx.PublishManifest(1, 7, snap); // manifesto diz 7 familias; o banco tem 2
         var error = await Assert.ThrowsAsync<CatalogRejectedException>(() => _fx.Sync().PrepareAsync(Local, Temp, CancellationToken.None));
-        Assert.Contains("numero de familias", error.Message);
+        Assert.Contains("número de famílias", error.Message);
     }
 
     [Fact]
@@ -388,6 +391,8 @@ public sealed class CatalogSyncTests : IDisposable
         _fx.PublishManifest(1, 1, _fx.PublishSnapshot(db, 1), minPlugin: "9.0.0");
         var error = await Assert.ThrowsAsync<CatalogRejectedException>(() => _fx.Sync("0.2.0").PrepareAsync(Local, Temp, CancellationToken.None));
         Assert.Contains("9.0.0", error.Message);
+        Assert.Contains("Este catálogo exige", error.Message);
+        Assert.Contains("o seu é 0.2.0", error.Message);
         // o plugin igual ou mais novo aceita
         Assert.NotNull(await _fx.Sync("9.0.0").PrepareAsync(Local, Temp, CancellationToken.None));
     }

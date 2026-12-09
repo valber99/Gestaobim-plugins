@@ -322,7 +322,7 @@ public sealed class AuthClientTests : IDisposable
         using var busy = LoopbackListener.Start([53694]);
         using var next = LoopbackListener.Start([53694, 53695]);
         Assert.Equal(53695, next.Port);
-        Assert.Throws<IOException>(() => LoopbackListener.Start([53694, 53695]));
+        Assert.Throws<LoginPortsBusyException>(() => LoopbackListener.Start([53694, 53695]));
         await Task.CompletedTask;
     }
 

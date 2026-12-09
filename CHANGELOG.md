@@ -5,6 +5,19 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## 0.6.0 — GB Layout, Nano Banana 3 e revisão de todos os plugins
+
+### Adicionado
+- **GB Layout (Estudo de Layout)**: novo plugin no instalador, com estudos rápidos de layout por IA (ArchLang) a partir da planta ativa do Revit ou de imagens/PDFs de referência.
+- **Nano Banana 3 no GB Render**: o modelo `gemini-nano-banana-3` passa a ser o padrão recomendado para contas Antigravity. O gateway local recebe um catálogo de modelos próprio (snapshot do CLIProxyAPI 8.1.1 + modelos extras) para liberar ids que a conta já aceita.
+- **Edição de objeto com guia de geometria**: a edição localizada do GB Render envia também o passe de geometria, para a IA mudar só a superfície e não a forma do objeto.
+
+### Corrigido
+- **GB Material Studio (Organizar materiais)**: o Revit 2025 fechava sozinho em projetos grandes ao ler os parâmetros dos recursos físicos/térmicos dos materiais (AccessViolation). A varredura agora pula esses elementos internos.
+- **GB Render**: vistas 3D sem recorte e fora da tela não geram mais erro — o render enquadra o modelo inteiro e avisa como recortar.
+- **GB Famílias**: famílias baixadas não aparecem mais como "não baixadas" depois de trocar a pasta da biblioteca.
+- Revisão geral de GB Cotas, GB DWG Export, GB Famílias e GB Material Studio (robustez, mensagens e interface), com novos testes.
+
 ## 0.5.9 — GB Render (OpenAI direta, fidelidade de render/edição, nova UI e ponte MCP)
 
 ### Adicionado

@@ -32,8 +32,6 @@ public static class SceneExtractor
 
     public const string NeedsCropMessage = "Esta vista em perspectiva está sem recorte. Assim o Revit usa um enquadramento próprio que o plugin não consegue reproduzir. Nas propriedades da vista, ligue \"Recortar vista\" e ajuste o recorte ao enquadramento desejado. Depois gere de novo.";
 
-    public const string NeedsCropOrthoMessage = "Esta vista 3D está sem recorte ativo e o Revit não me deu a janela da tela. Ligue \"Recortar vista\" nas propriedades da vista, arraste as alças até enquadrar o que quer renderizar e gere de novo.";
-
     public static ExtractedScene Extract(Document doc, View3D view) => Extract(doc, view, null);
 
     /// <summary>
@@ -105,7 +103,11 @@ public static class SceneExtractor
         }
         else
         {
-            throw new InvalidOperationException(NeedsCropOrthoMessage);
+            // Sem recorte e sem a janela da vista (vista fechada, ponte MCP, autoteste): o mesmo "Zoom para ajustar" do Revit, o
+            // modelo inteiro na direcao da vista. Melhor que recusar; o aviso diz como enquadrar so uma parte.
+            camera = FitOrthographic(context.Scene, eye, forward, up);
+            cameraSource = "ortografica enquadrando toda a geometria (sem recorte e sem a janela da vista)";
+            warnings.Add("A vista não tem recorte e não está aberta na tela; enquadrei o modelo inteiro. Para renderizar só uma parte, ligue \"Recortar vista\" ou abra a vista e aproxime.");
         }
 
         var sun = SunAzimuth(view);

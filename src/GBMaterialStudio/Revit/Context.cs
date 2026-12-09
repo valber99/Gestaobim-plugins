@@ -11,7 +11,7 @@ public static class RevitContext
 
     public static UIApplication UiApplication
     {
-        get => _uiApplication ?? throw new InvalidOperationException("Revit ainda nao foi inicializado.");
+        get => _uiApplication ?? throw new InvalidOperationException("O Revit ainda não foi inicializado.");
         set => _uiApplication = value;
     }
 

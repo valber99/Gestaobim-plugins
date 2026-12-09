@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text;
 using System.Windows.Input;
 using Autodesk.Revit.UI;
 using Gestaobim.DwgExport.Core;
@@ -15,7 +14,7 @@ internal static class Flows
         var doc = app.ActiveUIDocument?.Document;
         if (doc is null || doc.IsFamilyDocument)
         {
-            Dialogs.Alert("Abra um projeto do Revit para exportar.");
+            Dialogs.Alert("Abra um projeto do Revit para exportar. Em uma família não há folhas nem vistas para exportar.");
             return;
         }
 
@@ -41,8 +40,8 @@ internal static class Flows
             else
             {
                 Dialogs.Alert($"O caminho completo destes arquivos passa de {FileNamer.MaxPath} caracteres:\n\n" +
-                              string.Join("\n", plan.PathsTooLong.Take(10)) +
-                              "\n\nEscolha uma pasta mais curta ou renomeie as folhas.");
+                              string.Join("\n", plan.PathsTooLong.Take(10)) + (plan.PathsTooLong.Count > 10 ? "\n..." : "") +
+                              "\n\nEscolha uma pasta mais curta ou renomeie as folhas.", warning: true);
                 return;
             }
         }
@@ -61,41 +60,27 @@ internal static class Flows
         {
             report = ExportService.Run(doc, request, plan, progress.Update);
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExportException)
+        {
+            // For example a destination folder that cannot be created: say so plainly instead of a stack trace.
+            progress.Close();
+            Mouse.OverrideCursor = previous;
+            Dialogs.Alert($"A exportação não pôde começar:\n{error.Message}", warning: true);
+            return;
+        }
         finally
         {
-            progress.Close();
+            if (progress.IsVisible) progress.Close();
             Mouse.OverrideCursor = previous;
         }
 
-        Dialogs.Alert(Summarize(report, request), "GB DWG Export");
+        Dialogs.Alert(Summarize(report), warning: report.Failures.Count > 0 || report.Written.Count == 0);
         if (request.Folder.Length > 0 && Directory.Exists(request.Folder) && report.Written.Count > 0 && ExportSettings.Load().OpenFolder)
             Open(report.MergedFile ?? report.Written[0]);
     }
 
-    public static string Summarize(ExportReport report, ExportRequest request)
-    {
-        var text = new StringBuilder();
-        var merged = report.MergedFile is not null;
-        text.AppendLine(merged
-            ? $"Desenho criado: {Path.GetFileName(report.MergedFile)}"
-            : $"{report.Written.Count} arquivo(s) exportado(s).");
-        if (report.MergedSummary is { } summary)
-            text.AppendLine($"{summary.Layouts.Count} layout(s), {summary.Layers} camada(s), {summary.Entities} entidade(s).");
-        text.AppendLine($"Tempo: {report.Elapsed.TotalSeconds:0.#} s");
-
-        if (report.Losses.Count > 0)
-        {
-            text.AppendLine().AppendLine("A mesclagem avisou que não conseguiu manter este conteúdo:");
-            foreach (var loss in report.Losses.Take(6)) text.AppendLine("  • " + loss);
-            text.AppendLine("Confira o desenho no AutoCAD antes de entregar. Para ter tudo, exporte com \"Um arquivo por folha\".");
-        }
-        if (report.Failures.Count > 0)
-        {
-            text.AppendLine().AppendLine($"{report.Failures.Count} falha(s):");
-            foreach (var failure in report.Failures.Take(8)) text.AppendLine("  • " + failure);
-        }
-        return text.ToString().TrimEnd();
-    }
+    public static string Summarize(ExportReport report) =>
+        ExportSummary.Text(report.Written.Count, report.MergedFile, report.MergedSummary, report.Elapsed, report.Losses, report.Failures);
 
     private static void Open(string path)
     {
@@ -113,8 +98,15 @@ internal static class Flows
     {
         var file = Dialogs.PickFile(save: true, "Configurações GB DWG Export (*.zip)|*.zip", "Exportar configurações", "GBDwgExport-configuracoes.zip");
         if (file is null) return;
-        SettingsTransfer.Export(ExportSettings.Load(), file, typeof(Flows).Assembly.GetName().Version?.ToString(3) ?? "0");
-        Dialogs.Alert($"Configurações salvas em:\n{file}");
+        try
+        {
+            SettingsTransfer.Export(ExportSettings.Load(), file, typeof(Flows).Assembly.GetName().Version?.ToString(3) ?? "0");
+            Dialogs.Alert($"Configurações salvas em:\n{file}");
+        }
+        catch (TransferException error)
+        {
+            Dialogs.Alert(error.Message, warning: true);
+        }
     }
 
     public static void LoadSettings()
@@ -128,7 +120,7 @@ internal static class Flows
         }
         catch (TransferException error)
         {
-            Dialogs.Alert(error.Message);
+            Dialogs.Alert(error.Message, warning: true);
         }
     }
 }

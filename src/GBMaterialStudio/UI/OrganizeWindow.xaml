@@ -57,7 +57,7 @@
       <StackPanel DockPanel.Dock="Right" Orientation="Vertical" VerticalAlignment="Center">
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
           <ProgressBar x:Name="Progress" Style="{StaticResource ProgressChrome}" Minimum="0" Maximum="100" Visibility="Collapsed"/>
-          <Button x:Name="BtnCancel" Content="Cancelar" Margin="8,0,0,0" MinHeight="28" Padding="10,4" IsEnabled="False"/>
+          <Button x:Name="BtnCancel" Content="Cancelar" ToolTip="Interrompe a leitura em andamento." Margin="8,0,0,0" MinHeight="28" Padding="10,4" IsEnabled="False"/>
         </StackPanel>
         <TextBlock x:Name="TxtStatus" Style="{StaticResource SecondaryText}" TextAlignment="Right" Margin="0,4,0,0"/>
       </StackPanel>
@@ -92,9 +92,11 @@
           <GridViewColumn Header="Situação" Width="80" DisplayMemberBinding="{Binding State}"/>
         </GridView></ListView.View>
       </ListView>
+      <TextBlock x:Name="EmptyState" Style="{StaticResource SecondaryText}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                 TextAlignment="Center" MaxWidth="420" Margin="20" IsHitTestVisible="False" Visibility="Collapsed"/>
       <DockPanel Grid.Column="1" Margin="12,0,0,0">
         <TextBlock DockPanel.Dock="Top" Text="Onde é usado" FontWeight="SemiBold" Margin="0,0,0,6"/>
-        <TextBox x:Name="TxtUses" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+        <TextBox x:Name="TxtUses" IsReadOnly="True" AutomationProperties.Name="Onde o material selecionado é usado" AcceptsReturn="True" TextWrapping="NoWrap"
                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" VerticalContentAlignment="Top" MinHeight="120"/>
       </DockPanel>
     </Grid>
@@ -102,37 +104,37 @@
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <StackPanel><Label Content="Localizar"/><TextBox x:Name="TxtFind"/></StackPanel>
-        <StackPanel Grid.Column="1"><Label Content="Substituir por"/><TextBox x:Name="TxtReplace"/></StackPanel>
-        <StackPanel Grid.Column="2"><Label Content="Prefixo"/><TextBox x:Name="TxtPrefix"/></StackPanel>
-        <StackPanel Grid.Column="3"><Label Content="Sufixo"/><TextBox x:Name="TxtSuffix"/></StackPanel>
-        <StackPanel Grid.Column="4"><Label Content="Caixa"/><ComboBox x:Name="CmbCase" SelectedIndex="0" MinWidth="150"><ComboBoxItem Content="Manter"/><ComboBoxItem Content="Cada Palavra"/><ComboBoxItem Content="MAIÚSCULAS"/><ComboBoxItem Content="minúsculas"/><ComboBoxItem Content="Primeira maiúscula"/></ComboBox></StackPanel>
+        <StackPanel><Label Content="_Localizar" Target="{Binding ElementName=TxtFind}"/><TextBox x:Name="TxtFind" ToolTip="Texto a procurar no nome. Vazio: só prefixo, sufixo e caixa são aplicados."/></StackPanel>
+        <StackPanel Grid.Column="1"><Label Content="_Substituir por" Target="{Binding ElementName=TxtReplace}"/><TextBox x:Name="TxtReplace" ToolTip="Com expressão regular, \1, \2... repetem os grupos encontrados."/></StackPanel>
+        <StackPanel Grid.Column="2"><Label Content="_Prefixo" Target="{Binding ElementName=TxtPrefix}"/><TextBox x:Name="TxtPrefix"/></StackPanel>
+        <StackPanel Grid.Column="3"><Label Content="Su_fixo" Target="{Binding ElementName=TxtSuffix}"/><TextBox x:Name="TxtSuffix"/></StackPanel>
+        <StackPanel Grid.Column="4"><Label Content="_Caixa" Target="{Binding ElementName=CmbCase}"/><ComboBox x:Name="CmbCase" SelectedIndex="0" MinWidth="150"><ComboBoxItem Content="Manter"/><ComboBoxItem Content="Cada Palavra"/><ComboBoxItem Content="MAIÚSCULAS"/><ComboBoxItem Content="minúsculas"/><ComboBoxItem Content="Primeira maiúscula"/></ComboBox></StackPanel>
         <StackPanel Grid.Row="1" Grid.ColumnSpan="5" Orientation="Horizontal" Margin="0,8,0,0">
           <CheckBox x:Name="ChkRegex" Content="Expressão regular"/>
-          <Button x:Name="BtnPreview" Content="Pré-visualizar"/>
-          <Button x:Name="BtnApplyRename" Content="Aplicar renomeação" Style="{StaticResource AccentButton}"/>
+          <Button x:Name="BtnPreview" Content="Pré-visualizar" ToolTip="Preenche as colunas Novo nome e Situação sem alterar o projeto. Enter nos campos acima também pré-visualiza."/>
+          <Button x:Name="BtnApplyRename" Content="Aplicar renomeação" Style="{StaticResource AccentButton}" ToolTip="Renomeia só os itens com situação ok. Ctrl+Z desfaz."/>
         </StackPanel>
       </Grid>
     </Expander>
     <Expander x:Name="FamilyPanel" Grid.Row="4" Header="Famílias carregadas (abre cada .rfa sem salvar e conta o material sem uso)">
       <StackPanel>
         <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-          <Button x:Name="BtnFamilies" Content="Analisar famílias"/>
+          <Button x:Name="BtnFamilies" Content="Analisar famílias" ToolTip="Abre cada família sem salvar. Pode levar alguns minutos em projetos grandes."/>
         </StackPanel>
         <TextBox x:Name="TxtFamilies" IsReadOnly="True" AcceptsReturn="True" Height="120"
                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" VerticalContentAlignment="Top"/>
       </StackPanel>
     </Expander>
     <DockPanel Grid.Row="5" Margin="0,12,0,0">
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="BtnClose" Content="Fechar"/></StackPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button x:Name="BtnClose" Content="Fechar" IsCancel="True"/></StackPanel>
       <WrapPanel Orientation="Horizontal">
-        <Button x:Name="BtnRefresh" Content="Atualizar"/>
+        <Button x:Name="BtnRefresh" Content="Atualizar" ToolTip="Lê de novo os materiais e onde cada um é usado."/>
         <Button x:Name="BtnSelectUnused" Content="Selecionar não usados"/>
         <Button x:Name="BtnSelectDuplicates" Content="Selecionar duplicados"/>
-        <Button x:Name="BtnPrimary" Content="Tornar principal"/>
-        <Button x:Name="BtnConsolidate" Content="Consolidar duplicados" Style="{StaticResource AccentButton}"/>
-        <Button x:Name="BtnDelete" Content="Excluir não usados" Style="{StaticResource AccentButton}"/>
-        <Button x:Name="BtnCsv" Content="Exportar CSV"/>
+        <Button x:Name="BtnPrimary" Content="Tornar principal" ToolTip="O material selecionado passa a ser o que fica quando o grupo for consolidado."/>
+        <Button x:Name="BtnConsolidate" Content="Consolidar duplicados" Style="{StaticResource AccentButton}" ToolTip="Troca as referências dos duplicados pelo principal e exclui o que ficar sem uso. Pede confirmação."/>
+        <Button x:Name="BtnDelete" Content="Excluir não usados" Style="{StaticResource AccentButton}" ToolTip="Exclui os materiais selecionados que estão sem uso. Pede confirmação; Ctrl+Z desfaz."/>
+        <Button x:Name="BtnCsv" Content="Exportar CSV" ToolTip="Salva a lista (e a análise de famílias, se houver) em um arquivo para o Excel."/>
       </WrapPanel>
     </DockPanel>
   </Grid>

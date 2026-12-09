@@ -24,17 +24,8 @@ banco_familias/
 .env*
 !.env.example
 
-# GB Elétrico: plugin local, fora deste repositório (regra em docs/GB-ELETRICO-LOCAL.md).
-# Não use "git add -f" e não faça merge nem push destes caminhos sem autorização.
-src/GBEletrico/
-src/GBEletrico.Core/
-tests/GBEletrico.Core.Tests/
-installer/GBEletrico.addin
-docs/GB-ELETRICO.md
-build/package-eletrico.ps1
-build/revit-selftest-eletrico.ps1
-# Ferramentas locais que citam o plugin (adaptar antes de publicar).
+# Ferramentas locais (adaptar antes de publicar).
 build/verify.ps1
 docs/VERIFICACAO.md
-# Revisões locais podem conter trechos do GB Elétrico.
+# Revisões locais por IA.
 docs/revisoes/

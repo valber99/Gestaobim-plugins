@@ -38,7 +38,7 @@ public static class OrganizeActions
         {
             // Sem a reconferencia nao da para saber o que ficou sem uso: excluir a lista velha apagaria material que o
             // usuario voltou a usar. Nada sai e a janela pede uma varredura nova.
-            failures.Add($"Nao foi possivel reconferir o que esta sem uso ({error.Message}): nada foi excluido. Rode a varredura de novo.");
+            failures.Add($"Não foi possível reconferir o que está sem uso ({error.Message}): nada foi excluído. Clique em Atualizar e tente de novo.");
             return new DeleteResult([], failures, 0);
         }
 
@@ -171,7 +171,7 @@ public static class OrganizeActions
             catch (Exception error)
             {
                 unused = new HashSet<ElementId>();
-                failures.Add($"Nao foi possivel conferir o que ficou em uso: {error.Message}");
+                failures.Add($"Não foi possível conferir o que ficou em uso: {error.Message}");
             }
 
             if (unused.Count > 0)
@@ -293,7 +293,14 @@ public static class OrganizeActions
         {
             foreach (var element in collector)
             {
-                foreach (Parameter parameter in element.Parameters)
+                // Mesmo cuidado da varredura (OrganizerScan.ReferencedByParameters): internos sem categoria ficam de fora e so os
+                // parametros das propriedades sao lidos; ler o tipo de um parametro interno derrubou o Revit.
+                if (element is PropertySetElement or AppearanceAssetElement or Material) continue;
+                if (element is not ElementType && !OrganizerScan.MayUseMaterials(element)) continue;
+                IList<Parameter> parameters;
+                try { parameters = element.GetOrderedParameters(); }
+                catch (Exception) { continue; }
+                foreach (var parameter in parameters)
                 {
                     try
                     {

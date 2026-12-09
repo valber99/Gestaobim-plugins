@@ -36,12 +36,15 @@ com o Revit. As imagens da conta Higgsfield não passam por ele.
    de cada uma.
 3. Escolha quem planeja:
    - **Cotar com regras**: offline e determinístico, com o perfil do escritório. Se o pedido citar ambientes pelo nome
-     ("cote os banheiros por dentro"), o plugin cota por dentro os ambientes encontrados.
+     ("cote os banheiros por dentro"), o plugin cota por dentro os ambientes encontrados. Vale a palavra inteira, no
+     singular ou no plural ("sala" casa com "salas", não com "salada"); a frase "padrão do escritório" não conta como o
+     ambiente Escritório.
    - **Planejar com IA**: a IA escolhe as cadeias (inclusive de ambientes) e as **regras completam** os lados e níveis
      que ela deixou vazios. Ligar a IA nunca deixa o desenho com menos cadeias do que as regras sozinhas.
    A IA só escolhe referências da lista que o plugin montou. Uma cadeia com referência que não existe, com referências
    que não são paralelas ou com referência de fora do ambiente é recusada e aparece com o motivo.
-4. Marque as cadeias que quer (a prévia desenha só as marcadas) e clique em **Criar cotas**.
+4. Marque as cadeias que quer (a prévia desenha só as marcadas) e clique em **Criar cotas (N)**; o botão mostra quantas
+   serão criadas e fica desligado sem nenhuma marcada. As que não couberam aparecem na lista com o motivo.
 
 **Ambientes.** O plugin lê os ambientes do próprio Revit (`SpatialElement.GetBoundarySegments`), com as paredes e as
 aberturas de cada um. A cadeia de ambiente é ancorada no retângulo do ambiente e desenhada **dentro** dele, uma em cada
@@ -69,6 +72,12 @@ dentro do ambiente (`RoomOffsetPaperMm`) e o **tipo de cota** que as cotas criad
 exato do tipo no projeto; vazio = o tipo padrão da vista). Se o arquivo tiver erro, o plugin diz qual. Apague o arquivo
 para voltar ao padrão. Ao clicar em **Cotar com regras** ou **Planejar com IA**, o arquivo é relido automaticamente.
 
+Modelo de imagem pela conta Antigravity: o padrão é o **Nano Banana 3** (`gemini-nano-banana-3`), que mantém melhor a
+geometria e o resto da imagem ao editar. O gateway 8.1.1 não conhece esse modelo; o plugin grava a lista de modelos do
+próprio gateway com ele acrescentado (`src/GBAi.Shared/Catalog/models-8.1.1.json` + `ModelCatalog.Extras`) e aponta o
+`config.yaml` para ela. O gateway só mostra o modelo se a conta conectada o liberar. Ao trocar a versão do gateway, gere a
+cópia nova da lista (ou deixe o plugin sem ela: com outra versão a cópia é ignorada).
+
 Limitações:
 
 - **Paredes-cortina** e paredes inclinadas em relação às demais ficam de fora. Uma planta só com paredes-cortina é
@@ -87,17 +96,24 @@ Limitações:
    O plugin usa **o que está na tela**: com "Recortar vista" ligado vale o contorno do recorte; com o recorte desligado
    vale o retângulo visível da janela aberta. Se a vista estiver afastada a ponto de mostrar o modelo inteiro, a janela
    do render avisa antes de gerar.
-2. Escolha a qualidade: Rascunho 1K, Padrão 2K ou Alta 4K. Escreva o pedido, escolha o fundo (céu e entorno) e a
-   pasta de saída.
-3. **Gerar camadas (sem IA)**: grava `clay.png`, `color_id.png` (uma cor por objeto), `depth.png` (profundidade em
-   16 bits), `background.png` (céu, entorno e prédio), o `manifest.json` (o que é cada cor: categoria, família, tipo,
-   material, posição na tela) e o `render_bundle.zip` com tudo conferido.
-4. **Gerar render com IA**: envia as camadas e o manifesto ao modelo de imagem. O render (`render_<data>.png`) e o relatório
-   `<imagem>.report.json` (modelo, hashes, sem chave nem senha) ficam na pasta.
-5. **Editar um objeto do render**: após o primeiro render, escolha o objeto na lista (ComboBox) da janela — ele fica
-   destacado na prévia — e descreva a mudança (por exemplo, "trocar o couro por tecido azul"). **Mostrar no 3D**
-   seleciona e enquadra o elemento no Revit para você conferir. Vai junto a máscara só desse objeto. O plugin confere
-   se a imagem mudou fora da máscara e avisa se mudou.
+2. Escolha a qualidade: Rascunho 1K, Padrão 2K ou Alta 4K. Escreva o pedido, escolha o fundo (céu e entorno) e, em
+   **Mais opções**, a pasta de saída (padrão: `Documentos\GestaoBIM\Render\<projeto>-<vista>-<data>`; precisa ser um
+   caminho completo, como `C:\Renders`).
+3. **Só as camadas** (sem IA): grava `clay.png`, `color_id.png` (uma cor por objeto), `depth.png` (profundidade em
+   16 bits), `background.png` (céu, entorno e prédio), `clay_guide.png` (o guia com contornos), o `scene_manifest.json`
+   (o que é cada cor: categoria, família, tipo, material, posição na tela) e o `render_bundle.zip` com tudo conferido.
+4. **Gerar render com IA**: no modo **Fiel ao modelo do Revit** (padrão) envia só o guia com contornos e a lista de
+   materiais; no modo avançado, as quatro camadas e o manifesto. A proporção das camadas segue a que o modelo escolhido
+   aceita (Gemini: 16:9, 4:3, 21:9…; gpt-image: 1:1, 3:2, 2:3). O render (`render_<data>.png`) e o relatório
+   `<imagem>.report.json` (modelo, hashes, nota de geometria, sem chave nem senha) ficam na pasta. O selo
+   **Geometria preservada** aparece quando as bordas do render caem sobre os contornos do modelo (nota ≥ 55%).
+5. **Editar um objeto do render**: após o primeiro render, escolha o objeto na lista — uma linha por tipo e material,
+   com todos os elementos desse tipo juntos; objetos com menos de 0,05% da imagem ficam de fora — e descreva a mudança
+   (por exemplo, "trocar o couro por tecido azul"). **Mostrar no 3D** seleciona e enquadra os elementos no Revit.
+   Vai junto a máscara só desse objeto, feita com as mesmas camadas do render. A edição salva `edicao_<data>.png` sem
+   apagar o render anterior; o plugin confere se a imagem mudou fora da máscara e se a geometria continuou no lugar.
+   A edição precisa de um modelo com a mesma proporção do render (render no Gemini em 16:9 não pode ser editado no
+   gpt-image, que só faz 3:2): nesse caso o plugin pede um render novo com o modelo da edição.
 
 O que vai para fora: as imagens das camadas e o manifesto. Marque **Não enviar fabricante e modelo das famílias**
 para tirar esses campos do manifesto. Nada é enviado sem você clicar em gerar ou editar.

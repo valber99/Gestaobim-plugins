@@ -76,10 +76,11 @@ public static class ViewExtractor
             var b = Along(line.GetEndPoint(1), otherAxis);
             var lo = Math.Min(a, b);
             var hi = Math.Max(a, b);
-            var center = Along(line.GetEndPoint(0), measureAxis) * FtToMm;
+            // Along ja devolve milimetros: a previa usa a mesma unidade dos ambientes e das cadeias.
+            var center = Along(line.GetEndPoint(0), measureAxis);
             segments.Add(measure == Dir.Y
-                ? new PlanLine(lo * FtToMm, center, hi * FtToMm, center)
-                : new PlanLine(center, lo * FtToMm, center, hi * FtToMm));
+                ? new PlanLine(lo, center, hi, center)
+                : new PlanLine(center, lo, center, hi));
             foreach (var layer in new[] { ShellLayerType.Exterior, ShellLayerType.Interior })
             {
                 IList<Reference> faces;
@@ -185,7 +186,7 @@ public static class ViewExtractor
                         if (IsAlong(planar.FaceNormal, right)) { dir = Dir.X; axis = right; }
                         else if (IsAlong(planar.FaceNormal, up)) { dir = Dir.Y; axis = up; }
                         else continue;
-                        var pos = Math.Round(Along(planar.Origin, axis) * FtToMm, 1);
+                        var pos = Math.Round(Along(planar.Origin, axis), 1);   // Along ja esta em mm
                         if (!seen.Add((dir, (long)Math.Round(pos * 10)))) continue;
                         raw.Add(new Raw(dir, RefKind.Column, pos, dir == Dir.X ? y0 : x0, dir == Dir.X ? y1 : x1, $"Pilar {column.Name}", column.Id.Value, planar.Reference));
                         columnFaces++;
@@ -193,7 +194,7 @@ public static class ViewExtractor
                 }
             }
         }
-        if (columnFaces > 0) warnings.Add($"{columnFaces} face(s) de pilar usadas como referencia.");
+        if (columnFaces > 0) warnings.Add($"{columnFaces} face(s) de pilar usada(s) como referência.");
 
         // ---- ids estaveis (ordem por direcao e posicao) e o resumo
         var ordered = raw.OrderBy(r => r.Dir).ThenBy(r => r.Pos).ThenBy(r => r.Kind).ThenBy(r => r.ElementId).ToList();

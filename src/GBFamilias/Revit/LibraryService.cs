@@ -62,21 +62,22 @@ public sealed class LibraryService : IDisposable
         _sqliteReady = true;
     }
 
-    /// <summary>Abre (ou reabre, se as configuracoes mudaram) a biblioteca. Lanca com mensagem clara se faltar algo.</summary>
+    /// <summary>
+    /// Abre (ou reabre, se as configuracoes mudaram) a biblioteca. Lanca com mensagem clara se faltar o catalogo.
+    /// A pasta das familias NAO e exigida aqui: buscar e filtrar funcionam sem ela (por exemplo, pasta de rede fora do
+    /// ar); ela so e conferida na hora de baixar.
+    /// </summary>
     public static LibraryService Open(FamiliasSettings settings)
     {
         InitSqlite();
-        var problems = settings.Problems();
-        if (problems.Count > 0) throw new InvalidOperationException(string.Join("\n", problems));
-
         Current?.Dispose();
         Current = null;
         var session = GetSession();
         if (settings.CatalogSync) ServerSession.ApplyPending(settings.EffectiveDb); // catalogo novo baixado numa sessao anterior
         if (!File.Exists(settings.EffectiveDb))
             throw new CatalogMissingException(settings.CatalogSync
-                ? "O catalogo da biblioteca ainda nao foi baixado do servidor."
-                : $"O catalogo da biblioteca nao esta instalado neste computador ({settings.EffectiveDb}).\n\nRode de novo o instalador Gestao BIM: o catalogo vai junto com ele.");
+                ? "O catálogo da biblioteca ainda não foi baixado do servidor."
+                : $"O catálogo da biblioteca não está instalado neste computador ({settings.EffectiveDb}).\n\nRode de novo o instalador Gestão BIM: o catálogo vai junto com ele.");
         var db = LibraryDb.Open(settings.EffectiveDb);
         try
         {
@@ -99,7 +100,20 @@ public sealed class LibraryService : IDisposable
     public string? FamilyPath(FamilyRecord record) => FamiliasPaths.ResolveFamilyPath(Settings.EffectiveRoot, record.RelPath);
 
     /// <summary>Ja esta na pasta das familias baixadas (no caminho do catalogo ou, pelo nome e tamanho, em outra subpasta)?</summary>
-    public bool IsAvailable(FamilyRecord record) => Session.Downloaded.IsDownloaded(record);
+    public bool IsAvailable(FamilyRecord record)
+    {
+        // Indice de OUTRA pasta (a pasta das familias mudou nas Configuracoes): as marcas seriam da pasta antiga. Revarre
+        // uma vez; com o indice ainda vazio (nunca varrido) fica com a varredura em segundo plano da janela, como antes.
+        if (Session.Downloaded.Root is { } indexed && !SameFolder(indexed, Settings.EffectiveRoot)) Session.Downloaded.Refresh(Settings.EffectiveRoot);
+        return Session.Downloaded.IsDownloaded(record);
+    }
+
+    private static bool SameFolder(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return string.IsNullOrWhiteSpace(a) == string.IsNullOrWhiteSpace(b);
+        try { return string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
+    }
 
     private string LedgerFile => DownloadLedger.FileFor(FamiliasPaths.LocalHome, Settings.EffectiveRoot);
 
@@ -111,6 +125,9 @@ public sealed class LibraryService : IDisposable
     public async Task<string> EnsureFamilyFileAsync(FamilyRecord record, IProgress<DownloadProgress>? progress, CancellationToken cancel)
     {
         var root = Settings.EffectiveRoot;
+        // Sem isto, logo depois de trocar a pasta (ou antes da primeira varredura) a familia que o usuario ja tem nao era achada e
+        // o plugin tentava baixar de novo, pedindo login.
+        if (!SameFolder(Session.Downloaded.Root, root)) await Task.Run(() => Session.Downloaded.Refresh(root), cancel).ConfigureAwait(false);
         if (Session.Downloaded.FindRelative(record) is { } existing
             && FamiliasPaths.ResolveFamilyPath(root, existing) is { } existingPath
             && !string.Equals(existingPath, FamilyPath(record), StringComparison.OrdinalIgnoreCase))
@@ -155,6 +172,20 @@ public sealed class LibraryService : IDisposable
         return _starting ??= StartSemantic();
     }
 
+    /// <summary>
+    /// Se a busca por IA falhou ao iniciar, permite uma nova tentativa (por exemplo, quando o usuario liga a IA de novo
+    /// depois de reinstalar o motor). Sem isto a falha ficava valendo ate fechar o Revit.
+    /// </summary>
+    public void AllowSemanticRetry()
+    {
+        lock (_disposeLock)
+        {
+            if (_disposed || SemanticState != SemanticState.Unavailable) return;
+            _starting = null;
+            SemanticState = SemanticState.Off;
+        }
+    }
+
     private readonly object _disposeLock = new();
     private bool _disposed;
 
@@ -165,7 +196,7 @@ public sealed class LibraryService : IDisposable
         if (exe is null)
         {
             SemanticState = SemanticState.Unavailable;
-            SemanticDetail = "Motor da busca por IA nao encontrado. Rode o instalador Gestao BIM de novo.";
+            SemanticDetail = "Motor da busca por IA não encontrado. Rode o instalador Gestão BIM de novo.";
             return;
         }
         try
@@ -186,7 +217,7 @@ public sealed class LibraryService : IDisposable
         catch (Exception error)
         {
             SemanticState = SemanticState.Unavailable;
-            SemanticDetail = $"Busca por IA indisponivel: {error.Message}";
+            SemanticDetail = $"Busca por IA indisponível: {error.Message}";
         }
     }
 

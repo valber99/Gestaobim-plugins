@@ -32,6 +32,9 @@ public sealed class ServerConfig
 
 public sealed class AuthRequiredException(string message) : Exception(message);
 
+/// <summary>As portas locais do retorno do login estao todas ocupadas (nao e erro de gravacao em disco).</summary>
+public sealed class LoginPortsBusyException(string message) : IOException(message);
+
 public sealed record TokenSet(string AccessToken, string? RefreshToken, DateTime ExpiresAtUtc)
 {
     public bool IsFresh(DateTime nowUtc, TimeSpan margin) => ExpiresAtUtc - nowUtc > margin;
@@ -151,7 +154,7 @@ public sealed class LoopbackListener : IDisposable
                 try { listener.Stop(); } catch (SocketException) { }   // porta ocupada nao pode deixar o soquete aberto
             }
         }
-        throw new IOException("Nao ha porta local livre para receber o login (as portas 53682 a 53684 estao ocupadas).");
+        throw new LoginPortsBusyException("Não há porta local livre para receber o login (as portas 53682 a 53684 estão ocupadas). Feche outros programas que possam usá-las e tente de novo.");
     }
 
     public async Task<CallbackResult> WaitAsync(CancellationToken cancel)
@@ -183,7 +186,7 @@ public sealed class LoopbackListener : IDisposable
             var parts = line.Split(' ');
             if (parts.Length < 2 || parts[0] != "GET" || !parts[1].StartsWith("/callback", StringComparison.Ordinal))
             {
-                await TryRespond(stream, 404, "Nao encontrado.").ConfigureAwait(false);
+                await TryRespond(stream, 404, "Não encontrado.").ConfigureAwait(false);
                 continue; // ex.: /favicon.ico
             }
             var query = parts[1].Contains('?') ? parts[1][(parts[1].IndexOf('?') + 1)..] : "";
@@ -200,8 +203,8 @@ public sealed class LoopbackListener : IDisposable
             values.TryGetValue("error", out var error);
             var ok = !string.IsNullOrEmpty(code) && string.IsNullOrEmpty(error);
             await TryRespond(stream, 200, ok
-                ? "Login concluido. Pode fechar esta aba e voltar para o Revit."
-                : "O login nao foi concluido. Volte para o Revit e tente de novo.").ConfigureAwait(false);
+                ? "Login concluído. Pode fechar esta aba e voltar para o Revit."
+                : "O login não foi concluído. Volte para o Revit e tente de novo.").ConfigureAwait(false);
             return new CallbackResult(code, state, error);
         }
     }
@@ -282,13 +285,13 @@ public sealed class AuthClient
         }
         catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
         {
-            throw new AuthRequiredException("O login nao foi concluido a tempo. Tente de novo.");
+            throw new AuthRequiredException("O login não foi concluído a tempo. Tente de novo.");
         }
 
         if (!string.Equals(result.State, state, StringComparison.Ordinal))
-            throw new AuthRequiredException("Resposta de login invalida (state diferente). Tente de novo.");
+            throw new AuthRequiredException("Resposta de login inválida (state diferente). Tente de novo.");
         if (!string.IsNullOrEmpty(result.Error) || string.IsNullOrEmpty(result.Code))
-            throw new AuthRequiredException($"O login foi recusado ({result.Error ?? "sem codigo"}).");
+            throw new AuthRequiredException($"O login foi recusado ({result.Error ?? "sem código"}).");
 
         var tokens = await RequestTokensAsync(new Dictionary<string, string>
         {
@@ -334,7 +337,7 @@ public sealed class AuthClient
             if (string.IsNullOrEmpty(current.RefreshToken))
             {
                 Logout();
-                throw new AuthRequiredException("A sessao expirou. Entre de novo.");
+                throw new AuthRequiredException("A sessão expirou. Entre de novo.");
             }
             try
             {
@@ -362,31 +365,55 @@ public sealed class AuthClient
     private async Task<TokenSet> RequestTokensAsync(Dictionary<string, string> form, CancellationToken cancel)
     {
         HttpResponseMessage response;
+        string text;
         try
         {
             response = await _http.PostAsync($"{_config.Issuer}/oauth/v2/token", new FormUrlEncodedContent(form), cancel).ConfigureAwait(false);
+            try
+            {
+                text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
         }
         catch (HttpRequestException error)
         {
-            throw new ServerUnavailableException($"Nao foi possivel falar com o servidor de login: {error.Message}");
+            throw new ServerUnavailableException($"Não foi possível falar com o servidor de login: {error.Message}");
+        }
+        catch (TaskCanceledException) when (!cancel.IsCancellationRequested)
+        {
+            throw new ServerUnavailableException("O servidor de login não respondeu a tempo.");
         }
         using (response)
         {
-            var text = await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 var reason = TryError(text);
                 if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-                    throw new AuthRequiredException(reason == "invalid_grant" ? "A sessao expirou. Entre de novo." : $"O login foi recusado ({reason ?? (int)response.StatusCode + ""}).");
+                    throw new AuthRequiredException(reason == "invalid_grant" ? "A sessão expirou. Entre de novo." : $"O login foi recusado ({reason ?? (int)response.StatusCode + ""}).");
                 throw new ServerUnavailableException($"O servidor de login respondeu {(int)response.StatusCode}.");
             }
-            var node = JsonNode.Parse(text) as JsonObject ?? throw new ServerUnavailableException("Resposta de login ilegivel.");
-            var access = node["access_token"]?.GetValue<string>();
+            // Uma resposta 200 que nao e o JSON esperado (proxy, pagina de erro) nao pode escapar como JsonException.
+            JsonObject node;
+            try
+            {
+                node = JsonNode.Parse(text) as JsonObject ?? throw new ServerUnavailableException("Resposta de login ilegível.");
+            }
+            catch (JsonException)
+            {
+                throw new ServerUnavailableException("Resposta de login ilegível.");
+            }
+            var access = StringOf(node["access_token"]);
             if (string.IsNullOrEmpty(access)) throw new ServerUnavailableException("A resposta de login veio sem token.");
             var seconds = node["expires_in"] is JsonValue v && v.TryGetValue<long>(out var s) ? s : 300;
-            return new TokenSet(access, node["refresh_token"]?.GetValue<string>(), _now().AddSeconds(seconds));
+            return new TokenSet(access, StringOf(node["refresh_token"]), _now().AddSeconds(seconds));
         }
     }
+
+    private static string? StringOf(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 
     private static string? TryError(string text)
     {

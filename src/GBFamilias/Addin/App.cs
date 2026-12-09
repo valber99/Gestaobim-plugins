@@ -21,7 +21,7 @@ public sealed class App : IExternalApplication
         }
         catch (Exception error)
         {
-            TaskDialog.Show("GB Famílias", $"Nao foi possivel criar o painel Famílias.\n\n{error.Message}");
+            TaskDialog.Show("GB Famílias", $"Não foi possível criar o painel Famílias.\n\n{error.Message}");
             return Result.Failed;
         }
         return Result.Succeeded;

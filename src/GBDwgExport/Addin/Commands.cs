@@ -25,7 +25,7 @@ internal static class CommandRunner
         catch (Exception error)
         {
             message = error.Message;
-            Dialogs.Alert($"{error.Message}\n\n{error}");
+            Dialogs.Alert($"Erro inesperado no GB DWG Export:\n{error.Message}\n\nDetalhes técnicos (para o suporte):\n{error}", warning: true);
             return Result.Failed;
         }
     }

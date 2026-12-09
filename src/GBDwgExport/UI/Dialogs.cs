@@ -14,11 +14,15 @@ public static class Dialogs
         public IntPtr Handle { get; } = handle;
     }
 
-    /// <summary>Shows a message. With <paramref name="ask"/> it asks and returns true only for Yes.</summary>
-    public static bool Alert(string message, string? title = null, bool ask = false)
+    /// <summary>
+    /// Shows a message. With <paramref name="ask"/> it asks and returns true only for Yes. <paramref name="warning"/> uses
+    /// the warning icon, for errors and for results with problems.
+    /// </summary>
+    public static bool Alert(string message, string? title = null, bool ask = false, bool warning = false)
     {
         var buttons = ask ? System.Windows.Forms.MessageBoxButtons.YesNo : System.Windows.Forms.MessageBoxButtons.OK;
-        var icon = ask ? System.Windows.Forms.MessageBoxIcon.Question : System.Windows.Forms.MessageBoxIcon.Information;
+        var icon = warning ? System.Windows.Forms.MessageBoxIcon.Warning
+            : ask ? System.Windows.Forms.MessageBoxIcon.Question : System.Windows.Forms.MessageBoxIcon.Information;
         var handle = RevitContext.MainWindowHandle;
         var result = handle == IntPtr.Zero
             ? System.Windows.Forms.MessageBox.Show(message, title ?? Title, buttons, icon)

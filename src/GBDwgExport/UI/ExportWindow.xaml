@@ -153,18 +153,31 @@
                     </DockPanel>
 
                     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
-                        <Button x:Name="ClearButton" DockPanel.Dock="Right" Content="Limpar" Margin="6,0,0,0" MinWidth="64" Click="OnClearAll"/>
-                        <Button x:Name="AllButton" DockPanel.Dock="Right" Content="Marcar todas" Margin="6,0,0,0" Click="OnCheckAll"/>
-                        <TextBox x:Name="SearchBox" Padding="8,6" BorderBrush="#FFCBD5E1" ToolTip="Buscar por número, nome ou tipo" TextChanged="OnSearchChanged"/>
+                        <Button x:Name="ClearButton" DockPanel.Dock="Right" Content="Desmarcar todas" Margin="6,0,0,0" Click="OnClearAll"
+                                ToolTip="Desmarca todos os itens, inclusive os que a busca está escondendo"/>
+                        <Button x:Name="AllButton" DockPanel.Dock="Right" Content="Marcar todas" Margin="6,0,0,0" Click="OnCheckAll"
+                                ToolTip="Marca os itens visíveis na lista (os que passam pela busca)"/>
+                        <Grid>
+                            <TextBox x:Name="SearchBox" Padding="8,6" BorderBrush="#FFCBD5E1" ToolTip="Buscar por número, nome ou tipo"
+                                     AutomationProperties.Name="Buscar" TextChanged="OnSearchChanged"/>
+                            <TextBlock x:Name="SearchHint" Text="Buscar por número, nome ou tipo…" Margin="11,0,0,0" VerticalAlignment="Center"
+                                       Foreground="#FF94A3B8" IsHitTestVisible="False"/>
+                        </Grid>
                     </DockPanel>
 
-                    <ListView x:Name="ItemsList" SelectionMode="Extended" BorderBrush="#FFE2E8F0" Background="#FFF8FAFC">
+                    <TextBlock x:Name="SelectionHint" DockPanel.Dock="Bottom" Margin="2,8,0,0" FontSize="11.5" Foreground="#FF64748B" TextWrapping="Wrap"
+                               Text="Dica: selecione várias linhas (Shift ou Ctrl) e tecle Espaço para marcar ou desmarcar todas de uma vez."/>
+
+                    <Grid>
+                    <ListView x:Name="ItemsList" SelectionMode="Extended" BorderBrush="#FFE2E8F0" Background="#FFF8FAFC"
+                              AutomationProperties.Name="Itens para exportar" PreviewKeyDown="OnListKeyDown">
                         <ListView.View>
                             <GridView>
                                 <GridViewColumn Width="34">
                                     <GridViewColumn.CellTemplate>
                                         <DataTemplate>
-                                            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Checked="OnItemToggled" Unchecked="OnItemToggled"/>
+                                            <CheckBox IsChecked="{Binding IsChecked, Mode=TwoWay}" Checked="OnItemToggled" Unchecked="OnItemToggled"
+                                                      AutomationProperties.Name="{Binding Name}" Focusable="False"/>
                                         </DataTemplate>
                                     </GridViewColumn.CellTemplate>
                                 </GridViewColumn>
@@ -174,6 +187,9 @@
                             </GridView>
                         </ListView.View>
                     </ListView>
+                    <TextBlock x:Name="EmptyText" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20" TextAlignment="Center"
+                               TextWrapping="Wrap" Foreground="#FF64748B" IsHitTestVisible="False" Visibility="Collapsed"/>
+                    </Grid>
                 </DockPanel>
             </Border>
 
@@ -198,7 +214,7 @@
                             <TextBlock Text="Arquivo" FontWeight="SemiBold" FontSize="13.5" Foreground="#FF0F172A" Margin="0,0,0,8"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="64"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
@@ -207,18 +223,19 @@
                                     <RowDefinition Height="Auto"/>
                                 </Grid.RowDefinitions>
                                 <TextBlock Text="Formato" VerticalAlignment="Center" Margin="0,0,8,8" Foreground="#FF475569"/>
-                                <ComboBox x:Name="FormatBox" Grid.Column="1" Margin="0,0,0,8" Padding="6,4">
+                                <ComboBox x:Name="FormatBox" Grid.Column="1" Margin="0,0,0,8" Padding="6,4" AutomationProperties.Name="Formato">
                                     <ComboBoxItem Content="DWG" IsSelected="True"/>
                                     <ComboBoxItem Content="DXF"/>
                                 </ComboBox>
                                 <TextBlock Grid.Row="1" Text="Nome" VerticalAlignment="Center" Margin="0,0,8,8" Foreground="#FF475569"/>
-                                <ComboBox x:Name="PatternBox" Grid.Row="1" Grid.Column="1" Margin="0,0,0,8" Padding="6,4">
+                                <ComboBox x:Name="PatternBox" Grid.Row="1" Grid.Column="1" Margin="0,0,0,8" Padding="6,4" AutomationProperties.Name="Nome dos arquivos"
+                                          ToolTip="Nome de cada arquivo exportado de uma folha. Vistas usam o nome da vista; o desenho único usa o nome do projeto.">
                                     <ComboBoxItem Content="Número - Nome da folha" IsSelected="True"/>
                                     <ComboBoxItem Content="Somente o número"/>
                                 </ComboBox>
-                                <TextBlock Grid.Row="2" Text="Revit" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="#FF475569"/>
-                                <ComboBox x:Name="SetupBox" Grid.Row="2" Grid.Column="1" Padding="6,4"
-                                          ToolTip="Configuração de exportação DWG do projeto (camadas, unidades, texto)"/>
+                                <TextBlock Grid.Row="2" Text="Config. Revit" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="#FF475569"/>
+                                <ComboBox x:Name="SetupBox" Grid.Row="2" Grid.Column="1" Padding="6,4" AutomationProperties.Name="Configuração de exportação do Revit"
+                                          ToolTip="Configuração de exportação DWG/DXF do projeto (camadas, cores, unidades). Sem escolher, o plugin usa os padrões dele."/>
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -228,7 +245,8 @@
                             <TextBlock Text="Pasta de destino" FontWeight="SemiBold" FontSize="13.5" Foreground="#FF0F172A" Margin="0,0,0,8"/>
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="Procurar…" Margin="6,0,0,0" MinWidth="82" Click="OnBrowse"/>
-                                <TextBox x:Name="FolderBox" Padding="7,5" BorderBrush="#FFCBD5E1"/>
+                                <TextBox x:Name="FolderBox" Padding="7,5" BorderBrush="#FFCBD5E1" AutomationProperties.Name="Pasta de destino"
+                                         ToolTip="Caminho completo da pasta, por exemplo C:\Projetos\DWG"/>
                             </DockPanel>
                             <CheckBox x:Name="OpenBox" Content="Abrir a pasta ao terminar" IsChecked="True" Margin="0,10,0,0"/>
                         </StackPanel>

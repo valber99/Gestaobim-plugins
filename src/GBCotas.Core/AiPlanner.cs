@@ -142,11 +142,13 @@ public static class AiPlanner
             for (var attempt = 0; attempt < 2; attempt++)
             {
                 var answer = await ai.ChatAsync(model, SystemPrompt, user, cancel).ConfigureAwait(false);
-                var json = JsonExtract.FirstObject(answer);
-                parsed = json is null
+                var json = JsonExtract.FirstObject(answer ?? "");
+                var current = json is null
                     ? new PlanParseResult([], [new ChainError("(plano)", "A resposta nao tinha um objeto JSON.")])
                     : PlanValidator.Parse(json, view, rules);
-                if (!parsed.HasErrors) break;
+                // A correcao pode sair pior que o original (texto solto, menos cadeias): fica a tentativa com mais cadeias validas.
+                if (parsed is null || current.Chains.Count >= parsed.Chains.Count) parsed = current;
+                if (!current.HasErrors) break;
                 if (attempt == 0)
                 {
                     retried = true;

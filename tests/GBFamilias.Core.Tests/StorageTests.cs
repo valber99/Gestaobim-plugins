@@ -337,12 +337,12 @@ public class UpdateTests
 
     [Fact]
     public void OldFamilyWarnsItWillBeUpgraded() =>
-        Assert.Contains("atualiza", FamilyCompat.Note("2012", 2027));
+        Assert.Contains("atualizá-la", FamilyCompat.Note("2012", 2027));
 
     [Fact]
     public void NewerFamilyWarnsItCannotOpen()
     {
-        Assert.Contains("nao consegue abri", FamilyCompat.Note("2028", 2027));
+        Assert.Contains("não consegue abri", FamilyCompat.Note("2028", 2027));
         Assert.False(FamilyCompat.CanOpen("2028", 2027));
         Assert.False(FamilyCompat.CanOpen("~2028", 2027));
         Assert.True(FamilyCompat.CanOpen("2027", 2027));

@@ -195,7 +195,7 @@ public static class MergePlanner
     private static List<List<string>> Steps(IReadOnlyList<SheetExtent> sheets, MergeOptions options)
     {
         if (sheets.Count == 0) throw new ArgumentException("Nenhuma folha para mesclar.", nameof(sheets));
-        if (options.Mode == OutputMode.SeparateFiles) throw new ArgumentException("Arquivos separados nao precisam de mesclagem.", nameof(options));
+        if (options.Mode == OutputMode.SeparateFiles) throw new ArgumentException("Arquivos separados não precisam de mesclagem.", nameof(options));
 
         var placements = Place(sheets);
         var steps = new List<List<string>>();
@@ -397,7 +397,11 @@ public static class MergePlanner
     {
         var candidate = name;
         for (var counter = 2; used.Contains(candidate.ToLowerInvariant()); counter++)
-            candidate = $"{name}_{counter}";
+        {
+            // The suffix must fit in the 255 characters a layout name allows.
+            var suffix = $"_{counter}";
+            candidate = (name.Length + suffix.Length > 255 ? name[..(255 - suffix.Length)] : name) + suffix;
+        }
         used.Add(candidate.ToLowerInvariant());
         return candidate;
     }

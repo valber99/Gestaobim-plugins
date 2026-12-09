@@ -34,7 +34,18 @@ public static class PlanValidator
         {
             return new PlanParseResult([], [new ChainError("(plano)", "JSON invalido: " + error.Message)]);
         }
-        if (root?["chains"] is not JsonArray array)
+        // O JsonNode so monta o dicionario de um objeto no primeiro acesso: campo repetido ("chains" duas vezes) estoura ai, e nao no
+        // Parse. Raiz que nao e objeto (lista, texto) tambem estoura no indexador. Os dois viram erro do plano, nunca excecao.
+        JsonArray? array;
+        try
+        {
+            array = (root as JsonObject)?["chains"] as JsonArray;
+        }
+        catch (ArgumentException)
+        {
+            return new PlanParseResult([], [new ChainError("(plano)", "O plano tem um campo repetido.")]);
+        }
+        if (array is null)
             return new PlanParseResult([], [new ChainError("(plano)", "O plano precisa de uma lista \"chains\".")]);
 
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
@@ -43,52 +54,65 @@ public static class PlanValidator
         foreach (var item in array)
         {
             index++;
-            var id = (item as JsonObject)?["id"]?.ToString();
-            if (string.IsNullOrWhiteSpace(id)) id = $"c{index}";
-            var label = id!;
-            if (chains.Count >= rules.MaxChains)
+            try
             {
-                errors.Add(new ChainError(label, $"Acima do limite de {rules.MaxChains} cadeias."));
-                continue;
+                ParseChain(item, index, view, rules, chains, errors, seenIds, seenSlots);
             }
-            if (item is not JsonObject obj)
+            catch (ArgumentException)
             {
-                errors.Add(new ChainError(label, "Cadeia mal formada."));
-                continue;
+                errors.Add(new ChainError($"c{index}", "Cadeia com campo repetido."));
             }
-            if (!seenIds.Add(label))
-            {
-                errors.Add(new ChainError(label, "Id de cadeia repetido."));
-                continue;
-            }
-            if (!TryEnum<Dir>(obj["dir"], out var dir)) { errors.Add(new ChainError(label, "\"dir\" deve ser x ou y.")); continue; }
-            if (!TryEnum<Side>(obj["side"], out var side)) { errors.Add(new ChainError(label, "\"side\" deve ser top, bottom, left ou right.")); continue; }
-            if (!TryEnum<Level>(obj["level"], out var level)) { errors.Add(new ChainError(label, "\"level\" deve ser internal, intermediate ou external.")); continue; }
-            var sideDir = side is Side.Top or Side.Bottom ? Dir.X : Dir.Y;
-            if (sideDir != dir) { errors.Add(new ChainError(label, $"Uma cadeia em {dir} nao pode ficar no lado {side}.")); continue; }
-
-            var roomId = obj["room"]?.ToString()?.Trim();
-            if (string.IsNullOrWhiteSpace(roomId)) roomId = null;
-            RoomRef? room = null;
-            if (roomId is not null)
-            {
-                room = view.FindRoom(roomId);
-                if (room is null) { errors.Add(new ChainError(label, $"O ambiente \"{roomId}\" nao existe nesta vista.")); continue; }
-                if (level != Level.Internal) { errors.Add(new ChainError(label, "Cadeia de ambiente e sempre do nivel internal (dentro do ambiente).")); continue; }
-            }
-            if (!seenSlots.Add((roomId, dir, side, level)))
-            {
-                errors.Add(new ChainError(label, roomId is null ? $"Ja existe uma cadeia {level} em {side}." : $"Ja existe uma cadeia {level} no ambiente {roomId}."));
-                continue;
-            }
-
-            if (obj["refs"] is not JsonArray refArray) { errors.Add(new ChainError(label, "Faltou a lista \"refs\".")); continue; }
-            var ids = refArray.Select(r => r?.ToString() ?? "").ToList();
-            var problem = CheckRefs(ids, dir, view) ?? CheckRoomRefs(ids, room);
-            if (problem is not null) { errors.Add(new ChainError(label, problem)); continue; }
-            chains.Add(new Chain(label, dir, side, level, ids, roomId));
         }
         return new PlanParseResult(chains, errors);
+    }
+
+    private static void ParseChain(JsonNode? item, int index, ViewSummary view, RuleProfile rules, List<Chain> chains, List<ChainError> errors,
+        HashSet<string> seenIds, HashSet<(string?, Dir, Side, Level)> seenSlots)
+    {
+        var id = (item as JsonObject)?["id"]?.ToString();
+        if (string.IsNullOrWhiteSpace(id)) id = $"c{index}";
+        var label = id!;
+        if (chains.Count >= rules.MaxChains)
+        {
+            errors.Add(new ChainError(label, $"Acima do limite de {rules.MaxChains} cadeias."));
+            return;
+        }
+        if (item is not JsonObject obj)
+        {
+            errors.Add(new ChainError(label, "Cadeia mal formada."));
+            return;
+        }
+        if (!seenIds.Add(label))
+        {
+            errors.Add(new ChainError(label, "Id de cadeia repetido."));
+            return;
+        }
+        if (!TryEnum<Dir>(obj["dir"], out var dir)) { errors.Add(new ChainError(label, "\"dir\" deve ser x ou y.")); return; }
+        if (!TryEnum<Side>(obj["side"], out var side)) { errors.Add(new ChainError(label, "\"side\" deve ser top, bottom, left ou right.")); return; }
+        if (!TryEnum<Level>(obj["level"], out var level)) { errors.Add(new ChainError(label, "\"level\" deve ser internal, intermediate ou external.")); return; }
+        var sideDir = side is Side.Top or Side.Bottom ? Dir.X : Dir.Y;
+        if (sideDir != dir) { errors.Add(new ChainError(label, $"Uma cadeia em {dir} nao pode ficar no lado {side}.")); return; }
+
+        var roomId = obj["room"]?.ToString()?.Trim();
+        if (string.IsNullOrWhiteSpace(roomId)) roomId = null;
+        RoomRef? room = null;
+        if (roomId is not null)
+        {
+            room = view.FindRoom(roomId);
+            if (room is null) { errors.Add(new ChainError(label, $"O ambiente \"{roomId}\" nao existe nesta vista.")); return; }
+            if (level != Level.Internal) { errors.Add(new ChainError(label, "Cadeia de ambiente e sempre do nivel internal (dentro do ambiente).")); return; }
+        }
+        if (!seenSlots.Add((roomId, dir, side, level)))
+        {
+            errors.Add(new ChainError(label, roomId is null ? $"Ja existe uma cadeia {level} em {side}." : $"Ja existe uma cadeia {level} no ambiente {roomId}."));
+            return;
+        }
+
+        if (obj["refs"] is not JsonArray refArray) { errors.Add(new ChainError(label, "Faltou a lista \"refs\".")); return; }
+        var ids = refArray.Select(r => r?.ToString() ?? "").ToList();
+        var problem = CheckRefs(ids, dir, view) ?? CheckRoomRefs(ids, room);
+        if (problem is not null) { errors.Add(new ChainError(label, problem)); return; }
+        chains.Add(new Chain(label, dir, side, level, ids, roomId));
     }
 
     /// <summary>Cadeia de ambiente so pode usar referencias que delimitam aquele ambiente (senao a linha sairia do ambiente).</summary>

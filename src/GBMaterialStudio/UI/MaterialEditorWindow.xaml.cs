@@ -76,12 +76,17 @@ public partial class MaterialEditorWindow : Window
 
     private EditorRequest Finish()
     {
+        bool documentOpen;
+        try { documentOpen = _doc.IsValidObject; }
+        catch (Exception) { documentOpen = false; }
+        if (!documentOpen) return _request;   // closed project: nothing left to open or paint
+
         if (_request.NextMaterial is not null)
             return Show(_uidoc, _request.NextMaterial, _modeless);
         if (_request.Paint is { } paint)
         {
-            Notifications.Toast(paint.Message, "Paint");
-            MaterialServices.PaintMaterialOnFaces(_uidoc, paint.Material, paint.Label, message => Dialogs.Alert(message, "Paint"));
+            Notifications.Toast(paint.Message, "Pintar faces");
+            MaterialServices.PaintMaterialOnFaces(_uidoc, paint.Material, paint.Label, message => Dialogs.Alert(message, "Pintar faces"));
         }
         if (_modeless && _request.OpenNative)
             OpenNativeMaterialBrowser(_uidoc);
@@ -91,8 +96,30 @@ public partial class MaterialEditorWindow : Window
     /// <summary>Runs an action that touches the model: directly when modal, queued to Revit when modeless.</summary>
     private void Run(Action action)
     {
-        if (_modeless) RevitDispatcher.Post(action);
-        else action();
+        if (!_modeless)
+        {
+            action();
+            return;
+        }
+        RevitDispatcher.Post(() =>
+        {
+            // The window stays open beside Revit: the project may have been closed or the material deleted meanwhile.
+            if (!IsMaterialAvailable())
+            {
+                Dialogs.Alert("O projeto foi fechado ou o material foi excluído. Feche esta janela e abra o editor de novo.", EditorTitle);
+                Close();
+                return;
+            }
+            action();
+        });
+    }
+
+    private const string EditorTitle = "Gestão BIM | Editar material";
+
+    private bool IsMaterialAvailable()
+    {
+        try { return _doc.IsValidObject && _material.IsValidObject; }
+        catch (Exception) { return false; }
     }
 
     private MaterialEditorWindow(UIDocument uidoc, Material material, bool modeless)
@@ -149,8 +176,8 @@ public partial class MaterialEditorWindow : Window
         UpdatePatternControls(CmbCutPattern, CutFgPatternPreview, BtnCutFgColor);
         UpdatePatternControls(CmbCutBgPattern, CutBgPatternPreview, BtnCutBgColor);
         PatternInfo.Text =
-            $"Superficie FG: {SelectedPattern(CmbSurfacePattern).Name} | Superficie BG: {SelectedPattern(CmbSurfaceBgPattern).Name} | " +
-            $"Corte FG: {SelectedPattern(CmbCutPattern).Name} | Corte BG: {SelectedPattern(CmbCutBgPattern).Name}";
+            $"Superfície: {SelectedPattern(CmbSurfacePattern).Name} / fundo {SelectedPattern(CmbSurfaceBgPattern).Name}  |  " +
+            $"Corte: {SelectedPattern(CmbCutPattern).Name} / fundo {SelectedPattern(CmbCutBgPattern).Name}";
     }
 
     /// <summary>Selects the item in the combo, or "none" when this combo does not list it (cut patterns are drafting only).</summary>
@@ -217,13 +244,13 @@ public partial class MaterialEditorWindow : Window
         if (caps.Roughness) parts.Add("rugosidade");
         if (caps.Reflectivity) parts.Add("refletividade");
         if (caps.Glossiness) parts.Add("brilho");
-        if (caps.Transparency) parts.Add("transparencia");
+        if (caps.Transparency) parts.Add("transparência");
         if (caps.Texture) parts.Add("textura");
 
         GrpRenderColor.Header = caps.ColorLabel;
         GrpRenderProps.Header = caps.PropsLabel;
         GrpTexturePreview.Header = caps.TextureLabel;
-        SchemaCapsInfo.Text = $"Recursos editaveis neste schema: {(parts.Count > 0 ? string.Join(", ", parts) : "nenhum")}.";
+        SchemaCapsInfo.Text = $"Recursos editáveis neste esquema: {(parts.Count > 0 ? string.Join(", ", parts) : "nenhum")}.";
         BtnPickRenderColor.IsEnabled = caps.Color;
         BtnChangeTexture.IsEnabled = caps.Texture;
         SliderRoughness.IsEnabled = caps.Roughness;
@@ -244,10 +271,10 @@ public partial class MaterialEditorWindow : Window
         SetPreviewEnabled(PreviewGlossiness, caps.Glossiness);
         SetPreviewEnabled(PreviewTransparency, caps.Transparency);
 
-        var schema = _app.Schema.Length > 0 ? _app.Schema : "N/A";
-        TextureInfo.Text = _app.HasTexture ? $"Schema: {schema} | textura conectada controla a aparencia principal."
-            : !caps.Color ? $"Schema: {schema} | este material nao usa cor manual nesta propriedade."
-            : $"Schema: {schema} | cor editavel.";
+        var schema = _app.Schema.Length > 0 ? _app.Schema : "sem esquema";
+        TextureInfo.Text = _app.HasTexture ? $"Esquema: {schema} | a textura conectada define a aparência principal."
+            : !caps.Color ? $"Esquema: {schema} | este material não usa cor manual nesta propriedade."
+            : $"Esquema: {schema} | cor editável.";
     }
 
     private void RefreshFavoritesUi()
@@ -259,20 +286,21 @@ public partial class MaterialEditorWindow : Window
             var count = ((System.Text.Json.Nodes.JsonArray)db["favorites"]!).Count;
             var isFavorite = Favorites.IsFavorite(_material, db);
             FavoritesInfo.Text =
-                "Biblioteca protegida por backup e escrita atomica. " +
-                "Favoritos ficam numa biblioteca portatil: o material vai para qualquer projeto, sem abrir a origem. " +
-                "Localizar usa a identidade original, nunca apenas o nome. " +
-                "Snapshots antigos sao preservados, mas precisam ser favoritados novamente na origem para transferencia completa. " +
-                $"Itens salvos: {count}. Arquivo: {StoragePaths.FavoritesFile}";
-            BtnFavorite.Content = isFavorite ? "[Favorito]" : "Favoritar";
+                $"{count} favorito(s) salvo(s). " +
+                "Os favoritos ficam numa biblioteca portátil: o material vai para qualquer projeto, sem abrir o projeto de origem. " +
+                "A busca usa a identidade original do material, nunca só o nome. " +
+                "Registros antigos são preservados, mas precisam ser favoritados de novo na origem para a transferência completa. " +
+                $"Arquivo: {StoragePaths.FavoritesFile} (com backup automático).";
+            BtnFavorite.Content = isFavorite ? "★ Favorito" : "Favoritar";
+            BtnFavorite.ToolTip = isFavorite ? "Este material já está nos favoritos. Clique para remover." : "Salva este material nos favoritos.";
             BtnFavorite.Background = Visuals.ToBrush(isFavorite ? "#FFF1CC" : "#E1E1E1");
             BtnFavorite.BorderBrush = Visuals.ToBrush(isFavorite ? "#D2A23A" : "#CCCCCC");
             ColorSwatch.BorderBrush = Visuals.ToBrush(isFavorite ? "#D2A23A" : "#999999");
-            FavoriteState.Text = isFavorite ? "Material favorito salvo" : "";
+            FavoriteState.Text = isFavorite ? "Material salvo nos favoritos" : "";
         }
         catch (Exception error)
         {
-            FavoritesInfo.Text = $"Erro ao carregar favoritos: {error.Message}";
+            FavoritesInfo.Text = $"Não foi possível ler os favoritos. Nenhum dado foi alterado: {error.Message}";
         }
     }
 
@@ -297,11 +325,11 @@ public partial class MaterialEditorWindow : Window
         BtnChangeTransparencyTexture.IsEnabled = slots[TextureRole.Transparency];
 
         var detected = new[] { TextureRole.Main, TextureRole.Bump, TextureRole.Cutout, TextureRole.Transparency }.Count(r => Path(r).Length > 0);
-        string YesNo(TextureRole role) => slots[role] ? "sim" : "nao";
+        string YesNo(TextureRole role) => slots[role] ? "sim" : "não";
         TextureSlotsInfo.Text = detected > 0 || slots.Values.Any(v => v)
-            ? $"Texturas detectadas: {detected} | Slots editaveis: principal={YesNo(TextureRole.Main)}, bump={YesNo(TextureRole.Bump)}, " +
-              $"recorte={YesNo(TextureRole.Cutout)}, transparencia={YesNo(TextureRole.Transparency)}"
-            : "Nenhuma textura detectada automaticamente e nenhum slot editavel foi localizado neste material.";
+            ? $"Texturas encontradas: {detected} | Podem ser trocadas: principal {YesNo(TextureRole.Main)}, relevo {YesNo(TextureRole.Bump)}, " +
+              $"recorte {YesNo(TextureRole.Cutout)}, transparência {YesNo(TextureRole.Transparency)}"
+            : "Este material não tem textura conectada nem um espaço de textura que possa ser trocado.";
     }
 
     // ------------------------------------------------------------ initial population
@@ -341,7 +369,7 @@ public partial class MaterialEditorWindow : Window
         SetSwatch(CutBgColorSwatch, _cutBg);
 
         var (schema, props) = MaterialServices.ReadAppearanceAsset(_doc, _material);
-        SchemaName.Text = schema.Length > 0 ? schema : "N/A";
+        SchemaName.Text = schema.Length > 0 ? schema : "sem aparência de renderização";
         AppearanceProps.ItemsSource = props.Count > 0
             ? props
             : [new PropItem("Info", "Sem propriedades extras relevantes para este schema.")];
@@ -366,7 +394,7 @@ public partial class MaterialEditorWindow : Window
             TexturePreview.Background = brush ?? Visuals.ToBrush("#F0F0F0");
             TexturePreviewInfo.Text = brush is not null
                 ? TexturePaths.FileName(_app.MainTexturePath)
-                : $"Nao foi possivel gerar preview da textura: {TexturePaths.Resolve(_app.MainTexturePath)}";
+                : $"Não foi possível mostrar a textura (arquivo ausente ou formato não suportado): {TexturePaths.Resolve(_app.MainTexturePath)}";
         }
         else
         {
@@ -428,16 +456,16 @@ public partial class MaterialEditorWindow : Window
         BtnChangeTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Main, "Textura principal alterada!"));
         TexturePreview.MouseLeftButtonUp += (_, _) => Run(() => OpenTextureEditor(TextureRole.Main));
         BtnChangeMainTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Main, "Textura principal alterada!"));
-        BtnChangeBumpTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Bump, "Textura bump alterada!"));
+        BtnChangeBumpTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Bump, "Textura de relevo alterada!"));
         BtnChangeCutoutTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Cutout, "Textura de recorte alterada!"));
-        BtnChangeTransparencyTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Transparency, "Textura de transparencia alterada!"));
+        BtnChangeTransparencyTexture.Click += (_, _) => Run(() => ChangeTexture(TextureRole.Transparency, "Textura de transparência alterada!"));
         BtnSaveMainTexture.Click += (_, _) => SaveTexture(TextureRole.Main);
         BtnSaveBumpTexture.Click += (_, _) => SaveTexture(TextureRole.Bump);
         BtnSaveCutoutTexture.Click += (_, _) => SaveTexture(TextureRole.Cutout);
         BtnSaveTransparencyTexture.Click += (_, _) => SaveTexture(TextureRole.Transparency);
 
         BtnFavorite.Click += (_, _) => Run(OnToggleFavorite);
-        BtnPaint.Click += (_, _) => { _request.Paint = (_material, _material.Name, "Modo Paint ativo. Clique nas faces e pressione ESC para sair."); Close(); };
+        BtnPaint.Click += (_, _) => { _request.Paint = (_material, _material.Name, "Pintura ativa. Clique nas faces e pressione Esc para sair."); Close(); };
         BtnApply.Click += (_, _) => Run(OnApply);
         BtnNewMaterial.Click += (_, _) => Run(OnNewMaterial);
         BtnRefreshFavorites.Click += (_, _) => Run(RefreshFavoritesUi);
@@ -445,6 +473,13 @@ public partial class MaterialEditorWindow : Window
         BtnImportFavorite.Click += (_, _) => Run(OnImportFavorite);
         BtnPaintFavorite.Click += (_, _) => Run(OnPaintFavorite);
         BtnClose.Click += (_, _) => Close();
+        // Ctrl+S applies, like the Aplicar button.
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != System.Windows.Input.Key.S || System.Windows.Input.Keyboard.Modifiers != System.Windows.Input.ModifierKeys.Control) return;
+            e.Handled = true;
+            if (BtnApply.IsEnabled) Run(OnApply);
+        };
         BtnEditor.Click += (_, _) => Run(OnEditor);
     }
 
@@ -485,7 +520,7 @@ public partial class MaterialEditorWindow : Window
         var source = TexturePaths.Resolve(_app.Textures.GetValueOrDefault(role));
         if (source.Length == 0 || !File.Exists(source))
         {
-            Dialogs.Alert("Nao ha textura salva neste slot.", "Texturas");
+            Dialogs.Alert("Este espaço não tem um arquivo de textura encontrado neste computador.", "Texturas");
             return;
         }
         var target = Dialogs.SaveFile("Salvar textura", Path.GetFileName(source));
@@ -496,7 +531,7 @@ public partial class MaterialEditorWindow : Window
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Dialogs.Alert($"Nao foi possivel salvar a textura.\n\n{error.Message}", "Texturas");
+            Dialogs.Alert($"Não foi possível salvar a textura.\n\n{error.Message}", "Texturas");
             return;
         }
         Notifications.Toast($"Textura salva em {target}", "Texturas");
@@ -521,8 +556,8 @@ public partial class MaterialEditorWindow : Window
             return;
         }
         var reasons = Failures.Pop();
-        Dialogs.Alert("Nao foi possivel trocar a textura deste slot.\n\n" +
-                      (reasons.Count > 0 ? string.Join("\n", reasons) : "Verifique se o arquivo existe."), "Texturas");
+        Dialogs.Alert("Não foi possível trocar a textura deste espaço.\n\n" +
+                      (reasons.Count > 0 ? string.Join("\n", reasons) : "Confira se o arquivo existe."), "Texturas");
     }
 
     private void OpenTextureEditor(TextureRole role)
@@ -583,25 +618,25 @@ public partial class MaterialEditorWindow : Window
         if (!applied)
         {
             group.RollBack();
-            Dialogs.Alert("Nenhuma alteracao foi aplicada.\n\n" +
-                          (reasons.Count > 0 ? string.Join("\n", reasons) : "Motivo nao informado pelo Revit."), "Editar material");
+            Dialogs.Alert("Nenhuma alteração foi aplicada.\n\n" +
+                          (reasons.Count > 0 ? string.Join("\n", reasons) : "Motivo não informado pelo Revit."), "Editar material");
             return;
         }
         group.Assimilate();
-        Dialogs.Alert("Material atualizado com sucesso!", "Sucesso");
+        Dialogs.Alert("Material atualizado com sucesso!", EditorTitle);
     }
 
     // ------------------------------------------------------------ material and favorites
 
     private void OnNewMaterial()
     {
-        var name = Dialogs.AskString("Nome do novo material", $"{_material.Name}_copy", "Novo Material");
+        var name = Dialogs.AskString("Nome do novo material (uma cópia do atual):", $"{_material.Name} - cópia", "Novo material")?.Trim();
         if (string.IsNullOrEmpty(name)) return;
         Failures.Pop();
         var created = MaterialServices.DuplicateMaterial(_doc, _material, name);
         if (created is null)
         {
-            Dialogs.Alert("Nao foi possivel criar o novo material.\n\n" + string.Join("\n", Failures.Pop()), "Erro");
+            Dialogs.Alert("Não foi possível criar o novo material.\n\n" + string.Join("\n", Failures.Pop()), "Novo material");
             return;
         }
         Notifications.Toast($"Material criado: {created.Name}", "Sucesso");
@@ -615,7 +650,7 @@ public partial class MaterialEditorWindow : Window
         {
             if (Favorites.IsFavorite(_material))
             {
-                if (!Dialogs.Alert("Remover este favorito da biblioteca? Um backup sera preservado.", "Favoritos", ask: true)) return;
+                if (!Dialogs.Alert("Remover este favorito da biblioteca? Um backup será preservado.", "Favoritos", ask: true)) return;
                 var warnings = Favorites.Remove(RevitContext.Application, _material, null);
                 Notifications.Toast("Material removido dos favoritos.", "Favoritos");
                 if (warnings.Count > 0) Dialogs.Alert(string.Join("\n", warnings), "Favoritos");
@@ -630,7 +665,7 @@ public partial class MaterialEditorWindow : Window
         }
         catch (Exception error)
         {
-            Dialogs.Alert($"Erro ao alterar favorito: {error.Message}", "Favoritos");
+            Dialogs.Alert($"Não foi possível alterar o favorito: {error.Message}", "Favoritos");
         }
     }
 
@@ -641,7 +676,7 @@ public partial class MaterialEditorWindow : Window
             Dialogs.Alert("Selecione um favorito na lista.", "Favoritos");
             return;
         }
-        if (!Dialogs.Alert("Remover este favorito da biblioteca? Um backup sera preservado.", "Favoritos", ask: true)) return;
+        if (!Dialogs.Alert("Remover este favorito da biblioteca? Um backup será preservado.", "Favoritos", ask: true)) return;
         try
         {
             var warnings = Favorites.Remove(RevitContext.Application, null, item.Id);
@@ -667,7 +702,7 @@ public partial class MaterialEditorWindow : Window
         {
             var result = Favorites.GetOrCreateMaterial(RevitContext.Application, _doc, item.Data);
             if (result.MissingTextures.Count > 0)
-                Notifications.Toast($"Material transferido, mas {result.MissingTextures.Count} textura(s) nao foram encontradas neste computador.", "Favoritos");
+                Notifications.Toast($"Material transferido, mas {result.MissingTextures.Count} textura(s) não foram encontradas neste computador.", "Favoritos");
             return result.Material;
         }
         catch (Exception error)
@@ -679,7 +714,7 @@ public partial class MaterialEditorWindow : Window
 
     private void OnImportFavorite()
     {
-        var material = FavoriteMaterial("Favoritos - transferencia cancelada");
+        var material = FavoriteMaterial("Favoritos | transferência cancelada");
         if (material is null) return;
         Notifications.Toast($"Material localizado no projeto: {material.Name}", "Favoritos");
         _request.NextMaterial = material;
@@ -688,10 +723,10 @@ public partial class MaterialEditorWindow : Window
 
     private void OnPaintFavorite()
     {
-        var material = FavoriteMaterial("Favoritos - transferencia cancelada");
+        var material = FavoriteMaterial("Favoritos | transferência cancelada");
         if (material is null) return;
         var label = (LstFavorites.SelectedItem as FavoriteItem)?.Name ?? material.Name;
-        _request.Paint = (material, label, $"Pintando com favorito: {material.Name}. Clique nas faces e pressione ESC para sair.");
+        _request.Paint = (material, label, $"Pintando com o favorito {material.Name}. Clique nas faces e pressione Esc para sair.");
         Close();
     }
 

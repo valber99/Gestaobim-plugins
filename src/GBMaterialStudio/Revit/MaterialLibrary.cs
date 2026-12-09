@@ -76,7 +76,7 @@ public static class MaterialLibrary
                 }
                 else
                 {
-                    throw new LibraryException($"A biblioteca ainda nao existe: {path}");
+                    throw new LibraryException($"A biblioteca ainda não existe: {path}");
                 }
             }
             catch (LibraryException)
@@ -86,7 +86,7 @@ public static class MaterialLibrary
             catch (Exception error)
             {
                 if (_owned) Close();
-                throw new LibraryException($"Nao foi possivel abrir a biblioteca em {path}: {error.Message}");
+                throw new LibraryException($"Não foi possível abrir a biblioteca em {path}: {error.Message}");
             }
         }
 
@@ -105,12 +105,12 @@ public static class MaterialLibrary
     public static Session Open(Application app, bool create = false) => new(app, create);
 
     private static HashSet<string> MaterialNames(Document doc) =>
-        new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>().Select(m => m.Name).ToHashSet();
+        new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>().Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private static Material SingleMaterial(Document target, IEnumerable<ElementId> copied)
     {
         var materials = copied.Select(target.GetElement).OfType<Material>().ToList();
-        return materials.Count == 1 ? materials[0] : throw new InvalidOperationException("A copia nao produziu exatamente um material.");
+        return materials.Count == 1 ? materials[0] : throw new InvalidOperationException("A cópia não produziu exatamente um material.");
     }
 
     /// <summary>
@@ -122,7 +122,7 @@ public static class MaterialLibrary
     {
         if (MaterialNames(target).Contains(material.Name))
             throw new InvalidOperationException(
-                $"Ja existe material com o nome {material.Name} no destino. Transferencia cancelada para nao reutilizar ou substituir outro material.");
+                $"Já existe um material chamado {material.Name} neste projeto, com conteúdo diferente. Transferência cancelada para não reutilizar nem substituir outro material.");
 
         var missing = new List<string>();
         if (ElementIds.IsValid(material.AppearanceAssetId) &&
@@ -146,7 +146,7 @@ public static class MaterialLibrary
                 var originalId = (ElementId)typeof(Material).GetProperty(property)!.GetValue(material)!;
                 var copiedId = (ElementId)typeof(Material).GetProperty(property)!.GetValue(result)!;
                 if (ElementIds.IsValid(originalId) && (!ElementIds.IsValid(copiedId) || target.GetElement(copiedId) is null))
-                    throw new InvalidOperationException($"Dependencia nao transferida: {property}");
+                    throw new InvalidOperationException($"Dependência não transferida: {property}");
             }
             transaction.Commit();
             return new TransferResult(result, missing);
@@ -172,7 +172,7 @@ public static class MaterialLibrary
                 if (!string.IsNullOrEmpty(previousUid) && library.GetElement(previousUid) is Material old)
                     library.Delete(old.Id);
                 if (MaterialNames(library).Contains(material.Name))
-                    throw new InvalidOperationException($"Ja existe outro material chamado {material.Name} na biblioteca.");
+                    throw new InvalidOperationException($"Já existe outro material chamado {material.Name} na biblioteca.");
                 var options = new CopyPasteOptions();
                 options.SetDuplicateTypeNamesHandler(new RejectDuplicateTypes());
                 var copied = ElementTransformUtils.CopyElements(source, new List<ElementId> { material.Id }, library, Transform.Identity, options);
@@ -191,7 +191,7 @@ public static class MaterialLibrary
         }
         catch (Exception error)
         {
-            throw new LibraryException($"Material copiado, mas a biblioteca nao pode ser salva: {error.Message}");
+            throw new LibraryException($"Material copiado, mas a biblioteca não pôde ser salva: {error.Message}");
         }
         return uniqueId;
     }
@@ -201,7 +201,7 @@ public static class MaterialLibrary
     {
         using var session = Open(app);
         if (session.Document.GetElement(libraryUid) is not Material material)
-            throw new InvalidOperationException("O material nao existe mais na biblioteca.");
+            throw new InvalidOperationException("O material não existe mais na biblioteca.");
         return Transfer(session.Document, material, target);
     }
 

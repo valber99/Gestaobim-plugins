@@ -82,6 +82,30 @@ public class AiClientTests
     }
 
     [Fact]
+    public async Task ChatMessagesSendsMultimodalImageUrlAndHistory()
+    {
+        using var fake = new FakeGateway { Responder = (_, _) => (200, """{"choices":[{"message":{"content":"plan \"A\" {}"}}]}""") };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var img = new ImagePart("ref_1", "image/png", [1, 2, 3, 4]);
+        var text = await client.ChatMessagesAsync("modelo-v",
+        [
+            new ChatMessage("system", "voce escreve archlang"),
+            new ChatMessage("user", "baseie-se nesta imagem", [img]),
+            new ChatMessage("assistant", "ok"),
+            new ChatMessage("user", "gere 4 opcoes"),
+        ], temperature: 0.4);
+        Assert.Equal("plan \"A\" {}", text);
+        var sent = JsonNode.Parse(fake.Requests[0].Body)!;
+        Assert.Equal(0.4, sent["temperature"]!.GetValue<double>(), 3);
+        var userParts = sent["messages"]![1]!["content"]!.AsArray();
+        Assert.Equal("text", userParts[0]!["type"]!.GetValue<string>());
+        Assert.Equal("[ref_1]", userParts[1]!["text"]!.GetValue<string>());
+        Assert.Equal("image_url", userParts[2]!["type"]!.GetValue<string>());
+        Assert.StartsWith("data:image/png;base64,", userParts[2]!["image_url"]!["url"]!.GetValue<string>());
+        Assert.Equal("assistant", sent["messages"]![2]!["role"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task GenerateImageSendsLabeledPartsAndParsesInlineData()
     {
         var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3 };
@@ -490,5 +514,21 @@ public class AiSettingsTests : IDisposable
         OAuthLogin.Disconnect("conta");
         Assert.False(File.Exists(inside));
         Assert.Empty(OAuthLogin.ConnectedAccounts());
+    }
+}
+
+public class ImageModelRankingTests
+{
+    [Fact]
+    public void FaithfulModelsComeFirstAndTextOnlyModelsAreFlagged()
+    {
+        var ranked = AiSettings.RankImageModels(["imagen-4", "gemini-2.5-flash-image", "soul_2", "gemini-3-pro-image-preview", "nano_banana_pro", "gpt-image-1-mini"]);
+        Assert.Equal(["gemini-3-pro-image-preview", "nano_banana_pro"], ranked.Take(2).Order());
+        Assert.Equal("imagen-4", ranked[^1]);
+        Assert.Equal(AiSettings.ImageModelFit.Unusable, AiSettings.ClassifyImageModel("imagen-4"));
+        Assert.Equal(AiSettings.ImageModelFit.FreeStyle, AiSettings.ClassifyImageModel("soul_2"));
+        Assert.Equal(AiSettings.ImageModelFit.Fast, AiSettings.ClassifyImageModel("gemini-2.5-flash-image"));
+        Assert.Equal(AiSettings.ImageModelFit.Recommended, AiSettings.ClassifyImageModel("gpt-image-2"));
+        Assert.Contains("recomendado", AiSettings.ImageModelHint(AiSettings.ImageModelFit.Recommended));
     }
 }

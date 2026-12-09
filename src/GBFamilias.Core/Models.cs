@@ -126,6 +126,25 @@ public sealed class FilterSpec
         && Categories.Count + Subcategories.Count + Folders.Count + Environments.Count + Materials.Count
            + Colors.Count + Styles.Count + RevitVersions.Count + RevitCategories.Count == 0;
 
+    /// <summary>
+    /// Quantos filtros marcados (valores de faceta, subcategorias, "somente com preview", filtro extra), sem contar o
+    /// texto nem a colecao: e o numero mostrado em "Limpar filtros (N)".
+    /// </summary>
+    public int ActiveFilterCount =>
+        Enum.GetValues<Facet>().Sum(f => Selection(f).Count) + Subcategories.Count
+        + (OnlyWithPreview ? 1 : 0) + (Extra is null ? 0 : 1);
+
+    /// <summary>Ha texto ou algum filtro ligado, sem contar a colecao (<see cref="OnlyShas"/>)? Usado na mensagem de lista vazia.</summary>
+    public bool HasFiltersBesidesCollection
+    {
+        get
+        {
+            var copy = Clone();
+            copy.OnlyShas = null;
+            return !copy.IsEmpty;
+        }
+    }
+
     public void Clear()
     {
         Text = "";

@@ -22,7 +22,7 @@ public sealed class LibraryDb : IDisposable
 
     public static LibraryDb Open(string path)
     {
-        if (!File.Exists(path)) throw new FileNotFoundException($"Banco da biblioteca nao encontrado: {path}", path);
+        if (!File.Exists(path)) throw new FileNotFoundException($"Banco da biblioteca não encontrado: {path}", path);
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = path,

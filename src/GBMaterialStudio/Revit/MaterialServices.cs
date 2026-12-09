@@ -2,6 +2,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Visual;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Selection;
+using Gestaobim.MaterialStudio.Core;
 using Gestaobim.MaterialStudio.UI;
 
 namespace Gestaobim.MaterialStudio.Revit;
@@ -401,7 +402,7 @@ public static class MaterialServices
             {
                 scope.Commit(false);
                 transaction.RollBack();
-                Failures.Record("textura", "slot sem textura conectada");
+                Failures.Record("textura", "não há textura conectada neste espaço");
                 return false;
             }
 
@@ -458,7 +459,7 @@ public static class MaterialServices
             }
             scope.Commit(false);
             transaction.RollBack();
-            Failures.Record("textura", "nenhum slot compativel encontrado");
+            Failures.Record("textura", "este material não tem um espaço de textura compatível");
             return false;
         }
         catch (Exception error)
@@ -521,7 +522,7 @@ public static class MaterialServices
         }
         catch (Exception error)
         {
-            Abort(scope, transaction, "aparencia", error);
+            Abort(scope, transaction, "aparência", error);
             return false;
         }
     }
@@ -554,7 +555,7 @@ public static class MaterialServices
         }
         catch (Exception error)
         {
-            Failures.Record("graficos", error);
+            Failures.Record("gráficos", error);
             transaction.RollBack();
             return false;
         }
@@ -577,15 +578,22 @@ public static class MaterialServices
         try
         {
             var material = (Material)doc.GetElement(materialId);
-            var name = (identity.Name ?? "").Trim();
-            if (name.Length == 0)
-                throw new InvalidOperationException("o nome do material nao pode ficar vazio");
-            if (name != material.Name)
+            // Same rules as the batch rename (Core, tested): Revit compares names ignoring case.
+            var others = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>()
+                .Where(m => m.Id != material.Id).Select(m => m.Name);
+            var step = Renamer.PlanOne(material.Name, identity.Name, others);
+            switch (step.Status)
             {
-                var taken = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>().Select(m => m.Name).ToHashSet();
-                if (taken.Contains(name))
-                    throw new InvalidOperationException($"ja existe um material chamado '{name}'");
-                material.Name = name;
+                case RenameStatus.Empty:
+                    throw new InvalidOperationException("o nome do material não pode ficar vazio");
+                case RenameStatus.Conflict:
+                    throw new InvalidOperationException($"já existe um material chamado '{step.New}' (o Revit não diferencia maiúsculas)");
+                case RenameStatus.Ok:
+                    // Only the capitalization changes: Revit refuses it directly, so pass through a temporary name.
+                    if (Renamer.OnlyCaseChanges(step.Old, step.New))
+                        material.Name = $"__gb_tmp_{Guid.NewGuid().ToString("N")[..8]}";
+                    material.Name = step.New;
+                    break;
             }
             string[] values = [identity.Description, identity.Manufacturer, identity.Model, identity.Url, identity.Mark];
             for (var i = 0; i < IdentityParameters.Length; i++)
@@ -652,7 +660,7 @@ public static class MaterialServices
 
         if (ElementIds.IsValid(source.AppearanceAssetId) && doc.GetElement(source.AppearanceAssetId) is AppearanceAssetElement asset)
         {
-            var taken = new FilteredElementCollector(doc).OfClass(typeof(AppearanceAssetElement)).Cast<Element>().Select(e => e.Name).ToHashSet();
+            var taken = new FilteredElementCollector(doc).OfClass(typeof(AppearanceAssetElement)).Cast<Element>().Select(e => e.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var copy = asset.Duplicate(UniqueName(taken, appearanceName + "_Appearance"));
             target.AppearanceAssetId = copy.Id;
         }
@@ -670,13 +678,13 @@ public static class MaterialServices
         newName = (newName ?? "").Trim();
         if (newName.Length == 0)
         {
-            Failures.Record("duplicar", "o nome do novo material nao pode ficar vazio");
+            Failures.Record("duplicar", "o nome do novo material não pode ficar vazio");
             return null;
         }
-        var taken = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>().Select(m => m.Name).ToHashSet();
+        var taken = new FilteredElementCollector(doc).OfClass(typeof(Material)).Cast<Material>().Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (taken.Contains(newName))
         {
-            Failures.Record("duplicar", $"ja existe um material chamado '{newName}'");
+            Failures.Record("duplicar", $"já existe um material chamado '{newName}'");
             return null;
         }
         using var transaction = new Transaction(doc, "Duplicar Material");
@@ -705,13 +713,15 @@ public static class MaterialServices
     {
         var doc = uidoc.Document;
         var painted = 0;
+        var failed = 0;
+        var lastError = "";
         label ??= material.Name;
         while (true)
         {
             Reference reference;
             try
             {
-                reference = FacePicker.Pick(uidoc, new PaintFaceFilter(doc), $"Pintando: {label} | Clique em uma face. ESC para sair.");
+                reference = FacePicker.Pick(uidoc, new PaintFaceFilter(doc), $"Pintando: {label} | Clique em uma face. Esc para sair.");
             }
             catch (Autodesk.Revit.Exceptions.OperationCanceledException)
             {
@@ -719,7 +729,7 @@ public static class MaterialServices
             }
             catch (Exception error)
             {
-                alert?.Invoke($"Nao foi possivel selecionar a face.\n\n{error.Message}");
+                alert?.Invoke($"Não foi possível selecionar a face.\n\n{error.Message}");
                 break;
             }
             using var transaction = new Transaction(doc, "Pintar Material");
@@ -732,14 +742,23 @@ public static class MaterialServices
                 transaction.Commit();
                 painted++;
             }
-            catch (Exception)
+            catch (Exception error)
             {
                 if (transaction.GetStatus() == TransactionStatus.Started)
                     transaction.RollBack();
+                failed++;
+                lastError = error.Message;
+                // Say why at once (a linked or read-only element, for example), but only for the first refusal.
+                if (failed == 1)
+                    Notifications.Toast($"Esta face não pode ser pintada: {error.Message}", "Pintar faces");
             }
         }
-        if (painted > 0)
-            Notifications.Toast($"{painted} face(s) pintadas com {label}.", "Paint");
+        if (painted > 0 || failed > 0)
+        {
+            var summary = $"{painted} face(s) pintada(s) com {label}.";
+            if (failed > 0) summary += $" {failed} face(s) recusada(s) pelo Revit ({lastError}).";
+            Notifications.Toast(summary, "Pintar faces");
+        }
         return painted;
     }
 }

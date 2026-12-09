@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Autodesk.Revit.DB;
@@ -70,7 +71,7 @@ public sealed class PreviewItem
         {
             // Falls through to the colour sample.
         }
-        if (path.Length > 0) PreviewKind = "Textura indisponivel - amostra de cor";
+        if (path.Length > 0) PreviewKind = "Textura não encontrada neste computador: mostrando a cor";
         var color = (Data["graphics"] as JsonObject)?["color"];
         return Visuals.ToBrush(Visuals.Hex(Channel(color, "r"), Channel(color, "g"), Channel(color, "b")));
     }
@@ -93,12 +94,12 @@ public partial class FavoritesWindow : Window
         try
         {
             var (copied, errors) = Revit.Favorites.SyncToLibrary(RevitContext.Application);
-            if (copied > 0) _note = $"{copied} favorito(s) copiado(s) para a biblioteca portatil.";
-            if (errors.Count > 0) _note = $"Biblioteca: {errors[0]}";
+            if (copied > 0) _note = $"{copied} favorito(s) copiado(s) para a biblioteca portátil.";
+            if (errors.Count > 0) _note = errors.Count == 1 ? $"Biblioteca: {errors[0]}" : $"Biblioteca: {errors.Count} favoritos não foram copiados. Primeiro: {errors[0]}";
         }
         catch (Exception error)
         {
-            _note = $"Biblioteca portatil indisponivel: {error.Message}";
+            _note = $"Biblioteca portátil indisponível: {error.Message}";
         }
         InitializeComponent();
         Search.TextChanged += (_, _) => ApplyFilter();
@@ -107,6 +108,19 @@ public partial class FavoritesWindow : Window
         Open.Click += (_, _) => Choose(paint: false);
         ApplyFaces.Click += (_, _) => Choose(paint: true);
         CloseButton.Click += (_, _) => Close();
+        Dialogs.ClearOnEscape(Search);
+        // Double-click or Enter on a favorite opens it in the editor, like the Abrir editor button.
+        Favorites.MouseDoubleClick += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject source && ItemsControl.ContainerFromElement(Favorites, source) is ListBoxItem)
+                Choose(paint: false);
+        };
+        Favorites.KeyDown += (_, e) =>
+        {
+            if (e.Key != System.Windows.Input.Key.Enter || Favorites.SelectedItem is null) return;
+            e.Handled = true;
+            Choose(paint: false);
+        };
         Reload();
         Dialogs.Attach(this);
     }
@@ -117,11 +131,11 @@ public partial class FavoritesWindow : Window
         var visible = _items.Where(i => i.Display.Contains(text, StringComparison.OrdinalIgnoreCase)).ToList();
         Favorites.ItemsSource = visible;
         if (_items.Count == 0)
-            Status.Text = "Sua biblioteca esta vazia. Abra um material e clique em Favoritar para salva-lo aqui.";
+            Status.Text = "Sua biblioteca está vazia. Abra um material no editor e clique em Favoritar para salvá-lo aqui.";
         else if (visible.Count == 0)
-            Status.Text = "Nenhum material corresponde a busca. Limpe o campo para ver todos os favoritos.";
+            Status.Text = "Nenhum material corresponde à busca. Limpe o campo para ver todos os favoritos.";
         else
-            Status.Text = _note.Length > 0 ? _note : $"{visible.Count} favorito(s). Itens \"na biblioteca\" transferem sem abrir a origem.";
+            Status.Text = _note.Length > 0 ? $"{visible.Count} favorito(s). {_note}" : $"{visible.Count} favorito(s). Itens \"na biblioteca\" transferem sem abrir a origem.";
         UpdateDetails(null);
     }
 
@@ -137,7 +151,7 @@ public partial class FavoritesWindow : Window
             _items = [];
             Favorites.ItemsSource = new List<PreviewItem>();
             UpdateDetails(null);
-            Status.Text = $"Nao foi possivel ler a biblioteca. Nenhum dado foi alterado: {error.Message}";
+            Status.Text = $"Não foi possível ler a biblioteca. Nenhum dado foi alterado: {error.Message}";
         }
     }
 
@@ -151,7 +165,7 @@ public partial class FavoritesWindow : Window
         ApplyFaces.IsEnabled = enabled;
         DetailsTabs.IsEnabled = enabled;
         SelectedName.Text = item?.Name ?? "Selecione um favorito";
-        SelectedPreviewKind.Text = item?.PreviewKind ?? "A previa e os detalhes aparecem aqui.";
+        SelectedPreviewKind.Text = item?.PreviewKind ?? "A prévia e os detalhes aparecem aqui.";
         var empty = Visuals.ToBrush("#E8EDEF");
         SelectedPreview.Background = item?.PreviewBrush ?? empty;
         DetailTexturePreview.Background = item?.PreviewBrush ?? empty;
@@ -169,11 +183,11 @@ public partial class FavoritesWindow : Window
 
         if (item is null) DetailTransferStatus.Text = "";
         else if (Text(data, "library_uid").Length > 0)
-            DetailTransferStatus.Text = "Na biblioteca portatil: transfere para qualquer projeto, sem abrir a origem.";
+            DetailTransferStatus.Text = "Na biblioteca portátil: transfere para qualquer projeto, sem abrir a origem.";
         else if (Text(data, "source_key").Length > 0 || Text(data, "project_id").Length > 0)
             DetailTransferStatus.Text = "Ainda fora da biblioteca. Abra o projeto de origem e reabra os favoritos para copiar.";
         else
-            DetailTransferStatus.Text = "Registro legado parcial. Favorite novamente no projeto de origem para transferir com seguranca.";
+            DetailTransferStatus.Text = "Registro antigo e incompleto. Favorite de novo no projeto de origem para transferir com segurança.";
     }
 
     private void Choose(bool paint)
@@ -183,7 +197,7 @@ public partial class FavoritesWindow : Window
         {
             var result = Revit.Favorites.GetOrCreateMaterial(RevitContext.Application, _uidoc.Document, item.Data);
             if (result.MissingTextures.Count > 0)
-                Notifications.Toast($"Material transferido, mas {result.MissingTextures.Count} textura(s) nao foram encontradas neste computador.", "Favoritos");
+                Notifications.Toast($"Material transferido, mas {result.MissingTextures.Count} textura(s) não foram encontradas neste computador.", "Favoritos");
             ChosenMaterial = result.Material;
             PaintAfter = paint;
             Close();
@@ -204,7 +218,7 @@ public partial class FavoritesWindow : Window
         if (window.PaintAfter)
         {
             MaterialServices.PaintMaterialOnFaces(uidoc, window.ChosenMaterial, window.ChosenMaterial.Name,
-                message => Dialogs.Alert(message, "Paint"));
+                message => Dialogs.Alert(message, "Pintar faces"));
             return;
         }
         var outcome = MaterialEditorWindow.Show(uidoc, window.ChosenMaterial, modeless: false);

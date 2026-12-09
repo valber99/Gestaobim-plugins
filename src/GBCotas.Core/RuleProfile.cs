@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -54,6 +55,12 @@ public sealed class RuleProfile
 
     public int MaxChains { get; set; } = 24;
 
+    /// <summary>
+    /// Menor trecho de cota, em mm de papel. Trecho menor que isso (3 mm de reboco, 15 mm entre duas faces quase alinhadas) vira um
+    /// numero ilegivel em cima do vizinho; a referencia sai da cadeia. 1 mm de papel = 10 cm em 1:100.
+    /// </summary>
+    public double MinSegmentPaperMm { get; set; } = 1.0;
+
     private static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
@@ -66,6 +73,11 @@ public sealed class RuleProfile
     public static RuleProfile FromJson(string json)
     {
         var profile = JsonSerializer.Deserialize<RuleProfile>(json, Options) ?? throw new JsonException("Perfil vazio.");
+        // "FullSides": null no arquivo quer dizer "nenhum lado", e nao um perfil que derruba o planejador mais adiante.
+        profile.Name ??= "";
+        profile.DimensionTypeName ??= "";
+        profile.FullSides ??= [];
+        profile.ExternalOnlySides ??= [];
         profile.Validate();
         return profile;
     }
@@ -84,6 +96,10 @@ public sealed class RuleProfile
         Positive(RoomOffsetPaperMm, nameof(RoomOffsetPaperMm));
         if (MaxPushSteps is < 1 or > 500) throw new ArgumentException("MaxPushSteps fora do intervalo 1..500.");
         if (MaxChains is < 1 or > 200) throw new ArgumentException("MaxChains fora do intervalo 1..200.");
+        if (FullSides is null || ExternalOnlySides is null) throw new ArgumentException("FullSides e ExternalOnlySides precisam ser listas (podem ser vazias).");
+        // O conversor de enum aceita numero: "FullSides": [7] passaria e quebraria o posicionamento.
+        if (FullSides.Concat(ExternalOnlySides).Any(side => !Enum.IsDefined(side)))
+            throw new ArgumentException("Lado invalido em FullSides ou ExternalOnlySides: use Top, Bottom, Left ou Right.");
     }
 
     /// <summary>Largura estimada do texto de uma cota (em mm de papel): numero de caracteres x altura x 0,75.</summary>

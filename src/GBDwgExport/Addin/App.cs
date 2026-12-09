@@ -19,7 +19,7 @@ public sealed class App : IExternalApplication
         }
         catch (Exception error)
         {
-            TaskDialog.Show("GB DWG Export", $"Nao foi possivel criar o painel Exportar DWG.\n\n{error.Message}");
+            TaskDialog.Show("GB DWG Export", $"Não foi possível criar o painel Exportar DWG.\n\n{error.Message}");
             return Result.Failed;
         }
         return Result.Succeeded;
@@ -57,7 +57,7 @@ public sealed class App : IExternalApplication
     internal static BitmapImage Icon(string name)
     {
         using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream($"Icons.{name}.png")
-                           ?? throw new InvalidOperationException($"Icone nao encontrado: {name}");
+                           ?? throw new InvalidOperationException($"Ícone não encontrado: {name}");
         var image = new BitmapImage();
         image.BeginInit();
         image.CacheOption = BitmapCacheOption.OnLoad;

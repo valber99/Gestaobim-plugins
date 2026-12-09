@@ -125,6 +125,7 @@ public static class GatewayHost
         GbAiPaths.EnsurePrivate(GbAiPaths.AuthDir);
         GbAiPaths.EnsurePrivate(GbAiPaths.RunDir);
         DeleteStaleConfigs();
+        var catalogPath = ModelCatalog.Write(GbAiPaths.RunDir, ProxyPin.Version);
 
         for (var attempt = 1; ; attempt++)
         {
@@ -133,8 +134,8 @@ public static class GatewayHost
             var managementKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
             var configPath = Path.Combine(GbAiPaths.RunDir, $"config-{Environment.ProcessId}-{port}.yaml");
             var authDir = GbAiPaths.AuthDir;
-            File.WriteAllText(configPath, GatewayConfig.Build(port, clientToken, managementKey, authDir, keys), new UTF8Encoding(false));
-            var problems = GatewayConfig.Verify(File.ReadAllText(configPath, Encoding.UTF8), port, clientToken, authDir);
+            File.WriteAllText(configPath, GatewayConfig.Build(port, clientToken, managementKey, authDir, keys, catalogPath), new UTF8Encoding(false));
+            var problems = GatewayConfig.Verify(File.ReadAllText(configPath, Encoding.UTF8), port, clientToken, authDir, catalogPath);
             if (problems.Count > 0)
             {
                 TryDelete(configPath);

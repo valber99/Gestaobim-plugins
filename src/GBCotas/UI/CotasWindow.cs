@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Gestaobim.Ai;
@@ -63,6 +64,13 @@ public static class CotasWindow
 
         // Card 1: Pedido e planejamento
         var reqPanel = new StackPanel();
+        var requestLabel = new Label
+        {
+            Content = "_Pedido (a IA lê o texto; as regras usam só os nomes de ambientes citados):",
+            Padding = new Thickness(0, 0, 0, 4),
+            Foreground = AiUi.TitleFg,
+        };
+        reqPanel.Children.Add(requestLabel);
         var request = new TextBox
         {
             Text = "Cotar as fachadas em três linhas (vãos, eixos e total) no padrão do escritório.",
@@ -71,7 +79,10 @@ public static class CotasWindow
             Height = 56,
             Padding = new Thickness(6),
             BorderBrush = AiUi.SecondaryBorder,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
+        requestLabel.Target = request;
+        AutomationProperties.SetName(request, "Pedido de cotagem");
         reqPanel.Children.Add(request);
 
         reqPanel.Children.Add(AiUi.Note("Escolha quem planeja: as regras do escritório (offline e determinísticas) ou a IA. A IA só escolhe quais referências formam cada cadeia; posições, afastamentos e colisões continuam sendo do programa."));
@@ -112,13 +123,15 @@ public static class CotasWindow
             Height = 230,
             Background = AiUi.WindowBg,
         };
+        AutomationProperties.SetName(preview, "Prévia desenhada das cadeias de cotas");
         listPanel.Children.Add(new Border
         {
             Child = preview,
             BorderBrush = AiUi.CardBorder,
             BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 0, 8),
+            Margin = new Thickness(0, 0, 0, 4),
         });
+        listPanel.Children.Add(AiUi.Note("Prévia: azul = interna (vãos), laranja = intermediária (eixos e paredes), preto = externa (total); tracejado cinza = desmarcada.", new Thickness(0, 0, 0, 8)));
 
         var list = new StackPanel { Margin = new Thickness(4) };
         var listScroll = new ScrollViewer
@@ -131,6 +144,15 @@ public static class CotasWindow
             Background = AiUi.WindowBg,
         };
         listPanel.Children.Add(listScroll);
+        string RoomPrefix(Chain chain) => chain.Room is { } roomId ? $"{summary.FindRoom(roomId)?.Name ?? roomId} · " : "";
+        TextBlock EmptyText(string text) => new()
+        {
+            Text = text,
+            Foreground = AiUi.MutedFg,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(6, 6, 6, 2),
+        };
+        list.Children.Add(EmptyText("Nenhuma cadeia ainda. Clique em \"Cotar com regras\" ou \"Planejar com IA\" para ver as cadeias aqui e na prévia."));
         content.Children.Add(AiUi.Card("Cadeias planejadas (prévia desenhada)", listPanel, new Thickness(0)));
 
         // Rodape
@@ -138,7 +160,7 @@ public static class CotasWindow
         rulesButton.ToolTip = "Abre o perfil de regras (afastamentos, lados e padrão do escritório).";
         var create = AiUi.PrimaryButton("Criar cotas", isDefault: true);
         create.IsEnabled = false;
-        create.Width = 116;
+        create.MinWidth = 116;
         create.Margin = new Thickness(0, 0, 8, 0);
         var cancel = AiUi.SecondaryButton("Cancelar", isCancel: true);
         cancel.Width = 92;
@@ -204,6 +226,15 @@ public static class CotasWindow
         var boxes = new List<(CheckBox Box, PlacedChain Chain)>();
         CotasChoice? result = null;
 
+        // O botao mostra quantas cadeias serao criadas e fica desligado quando nenhuma esta marcada.
+        void UpdateCreate()
+        {
+            var count = boxes.Count(b => b.Box.IsChecked == true);
+            create.IsEnabled = count > 0;
+            create.Content = count > 0 ? $"Criar cotas ({count})" : "Criar cotas";
+            preview.InvalidateVisual();
+        }
+
         selectAll.Click += (_, _) => { foreach (var b in boxes) b.Box.IsChecked = true; };
         selectNone.Click += (_, _) => { foreach (var b in boxes) b.Box.IsChecked = false; };
         configBtn.Click += (_, _) => AiSettingsWindow.ShowDialog();
@@ -221,6 +252,7 @@ public static class CotasWindow
             planAi.IsEnabled = false;
             configBtn.IsEnabled = false;
             create.IsEnabled = false;
+            create.Content = "Criar cotas";
             selRow.Visibility = Visibility.Collapsed;
             list.Children.Clear();
             boxes.Clear();
@@ -278,18 +310,18 @@ public static class CotasWindow
                         IsChecked = true,
                         Margin = new Thickness(6, 4, 6, 2),
                         Foreground = AiUi.TitleFg,
-                        Content = (placed.Chain.Room is { } roomId ? $"{summary.FindRoom(roomId)?.Name ?? roomId} · " : "")
+                        Content = RoomPrefix(placed.Chain)
                                   + $"{SideName(placed.Chain.Side)} · {LevelName(placed.Chain.Level)} · {placed.Refs.Count} refs · {placed.SegmentLengths.Count} vão(s) · {length:#,0} mm"
                                   + (placed.ShiftedSegments.Count > 0 ? $" · {placed.ShiftedSegments.Count} texto(s) deslocado(s)" : "")
                                   + (placed.Attempts > 1 ? " · afastada p/ evitar colisão" : ""),
                     };
-                    box.Checked += (_, _) => preview.InvalidateVisual();
-                    box.Unchecked += (_, _) => preview.InvalidateVisual();
+                    box.Checked += (_, _) => UpdateCreate();
+                    box.Unchecked += (_, _) => UpdateCreate();
                     list.Children.Add(box);
                     boxes.Add((box, placed));
                 }
                 foreach (var un in solved.Unplaced)
-                    list.Children.Add(new TextBlock { Text = $"✗ {SideName(un.Chain.Side)} · {LevelName(un.Chain.Level)}: {un.Reason}", Foreground = AiUi.ErrFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 4, 6, 2) });
+                    list.Children.Add(new TextBlock { Text = $"✗ Não posicionada — {RoomPrefix(un.Chain)}{SideName(un.Chain.Side)} · {LevelName(un.Chain.Level)}: {un.Reason}", Foreground = AiUi.ErrFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 4, 6, 2) });
                 foreach (var rej in outcome.Rejected)
                     list.Children.Add(new TextBlock { Text = $"✗ Plano da IA, cadeia \"{rej.ChainId}\": {rej.Message}", Foreground = AiUi.WarnFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 4, 6, 2) });
 
@@ -300,11 +332,15 @@ public static class CotasWindow
                     PlanSource.AiThenRules => "regras do escritório (a IA não deu um plano válido)",
                     _ => "regras do escritório",
                 };
-                var kind = solved.Placed.Count > 0 ? StatusKind.Ok : StatusKind.Error;
-                AiUi.SetStatus(statusBox, statusText, statusBar,
-                    $"{solved.Placed.Count} cadeia(s) posicionada(s) sem colisão com {source}." + (outcome.Note is null ? "" : " " + outcome.Note),
-                    kind);
-                create.IsEnabled = solved.Placed.Count > 0;
+                if (list.Children.Count == 0)
+                    list.Children.Add(EmptyText("Nenhuma cadeia planejada: a vista não tem referências suficientes (paredes nas duas direções) nos lados do perfil de regras."));
+                var kind = solved.Placed.Count == 0 ? StatusKind.Error : solved.Unplaced.Count > 0 ? StatusKind.Warn : StatusKind.Ok;
+                var headline = solved.Placed.Count == 0
+                    ? $"Nenhuma cadeia pôde ser posicionada ({source})."
+                    : $"{solved.Placed.Count} cadeia(s) posicionada(s) sem colisão com {source}."
+                      + (solved.Unplaced.Count > 0 ? $" {solved.Unplaced.Count} não foi(ram) posicionada(s): veja o motivo na lista." : "");
+                AiUi.SetStatus(statusBox, statusText, statusBar, headline + (outcome.Note is null ? "" : " " + outcome.Note), kind);
+                UpdateCreate();
                 selRow.Visibility = boxes.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
                 preview.SetChains(solved.Placed, chain => boxes.Any(b => ReferenceEquals(b.Chain, chain) && b.Box.IsChecked == true));
             }

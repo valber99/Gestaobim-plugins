@@ -5,12 +5,15 @@ namespace Gestaobim.DwgExport.Core;
 /// <summary>Reads what cadcraft-cli prints. Kept apart from the process code so it is tested with plain text.</summary>
 public static class CadcraftOutput
 {
-    /// <summary>The model-space rectangle from <c>cadcraft-cli info --compact</c>, or null when the drawing is empty.</summary>
+    /// <summary>
+    /// The model-space rectangle from <c>cadcraft-cli info --compact</c>, or null when the drawing is empty or the output
+    /// is not what was expected (a warning printed before the JSON, a number written as text).
+    /// </summary>
     public static (double X0, double Y0, double X1, double Y1)? ParseExtents(string infoJson)
     {
-        if (JsonNode.Parse(infoJson) is not JsonObject info || info["extents"] is not JsonArray { Count: 2 } extents) return null;
+        if (ParseObject(infoJson) is not { } info || info["extents"] is not JsonArray { Count: 2 } extents) return null;
         if (extents[0] is not JsonArray { Count: >= 2 } low || extents[1] is not JsonArray { Count: >= 2 } high) return null;
-        var values = new[] { low[0], low[1], high[0], high[1] }.Select(node => node?.GetValue<double>()).ToArray();
+        var values = new[] { low[0], low[1], high[0], high[1] }.Select(Number).ToArray();
         if (values.Any(value => value is null || double.IsNaN(value.Value) || double.IsInfinity(value.Value))) return null;
         if (values[2] <= values[0] || values[3] <= values[1]) return null;
         return (values[0]!.Value, values[1]!.Value, values[2]!.Value, values[3]!.Value);
@@ -20,10 +23,10 @@ public static class CadcraftOutput
 
     public static Summary? ParseSummary(string infoJson)
     {
-        if (JsonNode.Parse(infoJson) is not JsonObject info) return null;
-        var layouts = (info["layouts"] as JsonArray)?.Select(node => node?.GetValue<string>() ?? "").ToList() ?? [];
+        if (ParseObject(infoJson) is not { } info) return null;
+        var layouts = (info["layouts"] as JsonArray)?.Select(Text).Select(name => name ?? "").ToList() ?? [];
         return new Summary(
-            info["entityCount"]?.GetValue<int>() ?? 0,
+            (int)Math.Max(0, Math.Min(int.MaxValue, Number(info["entityCount"]) ?? 0)),
             (info["layers"] as JsonArray)?.Count ?? 0,
             (info["blocks"] as JsonArray)?.Count ?? 0,
             layouts);
@@ -41,14 +44,14 @@ public static class CadcraftOutput
         var bestCount = 0;
         foreach (var node in JsonLines(output))
         {
-            if (node is JsonObject variable && variable["name"]?.GetValue<string>() == "INSUNITS"
+            if (node is JsonObject variable && Text(variable["name"]) == "INSUNITS"
                 && variable["value"] is JsonValue value && value.TryGetValue<int>(out var code))
                 insUnits = code;
             if (node is not JsonArray layouts) continue;
             foreach (var layout in layouts.OfType<JsonObject>())
             {
                 var count = (layout["viewports"] as JsonArray)?.Count ?? 0;
-                var name = layout["name"]?.GetValue<string>();
+                var name = Text(layout["name"]);
                 if (name is { Length: > 0 } && count > bestCount)
                 {
                     best = name;
@@ -70,8 +73,8 @@ public static class CadcraftOutput
         var result = JsonLines(output).OfType<JsonObject>().LastOrDefault(node => node["entities"] is JsonArray);
         foreach (var entity in (result?["entities"] as JsonArray ?? []).OfType<JsonObject>())
         {
-            if (!string.Equals(entity["type"]?.GetValue<string>(), "Viewport", StringComparison.OrdinalIgnoreCase)) continue;
-            var handle = entity["handle"]?.GetValue<string>();
+            if (!string.Equals(Text(entity["type"]), "Viewport", StringComparison.OrdinalIgnoreCase)) continue;
+            var handle = Text(entity["handle"]);
             if (string.IsNullOrEmpty(handle) || entity["geometry"] is not JsonObject geometry) continue;
             if (geometry["id"] is JsonValue id && id.TryGetValue<int>(out var number) && number == 1)
             {
@@ -79,13 +82,32 @@ public static class CadcraftOutput
                 continue;
             }
             if (geometry["viewCenter"] is not JsonObject center) continue;
-            var x = center["x"]?.GetValue<double>();
-            var y = center["y"]?.GetValue<double>();
+            var x = Number(center["x"]);
+            var y = Number(center["y"]);
             if (x is null || y is null) continue;
             views.Add(new ViewportCenter(handle, x.Value, y.Value));
         }
         return (overall, views);
     }
+
+    /// <summary>The whole text as a JSON object, or else the last line that is one (the tool may print notes first).</summary>
+    private static JsonObject? ParseObject(string text)
+    {
+        try
+        {
+            if (JsonNode.Parse(text) is JsonObject whole) return whole;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+        return JsonLines(text).OfType<JsonObject>().LastOrDefault();
+    }
+
+    private static string? Text(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static double? Number(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<double>(out var number) ? number : null;
 
     /// <summary>Each line the tool prints that parses as JSON; anything else is skipped.</summary>
     private static IEnumerable<JsonNode> JsonLines(string output)

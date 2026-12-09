@@ -12,7 +12,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>GBCotas</AssemblyName>
     <RootNamespace>Gestaobim.Cotas</RootNamespace>
-    <Version>0.5.9</Version>
+    <Version>0.6.0</Version>
     <Company>Gestão BIM</Company>
     <Product>GB Cotas</Product>
     <Description>Cotagem automática com IA: a IA planeja as cadeias de cotas, o programa posiciona e cria cotas nativas do Revit sem colisão.</Description>
@@ -36,6 +36,7 @@
     <!-- The pure code is compiled into this assembly: the add-in is a single DLL, with nothing to resolve in Revit. -->
     <Compile Include="..\GBCotas.Core\**\*.cs" Exclude="..\GBCotas.Core\obj\**;..\GBCotas.Core\bin\**" LinkBase="Core" />
     <Compile Include="..\GBAi.Shared\**\*.cs" Exclude="..\GBAi.Shared\obj\**;..\GBAi.Shared\bin\**" LinkBase="AiShared" />
+    <EmbeddedResource Include="..\GBAi.Shared\Catalog\models-8.1.1.json" LogicalName="Gestaobim.Ai.models.json" />
     <Compile Include="..\GBAi.Revit\**\*.cs" LinkBase="AiRevit" />
     <Compile Include="..\GBShared\**\*.cs" LinkBase="Shared" />
   </ItemGroup>

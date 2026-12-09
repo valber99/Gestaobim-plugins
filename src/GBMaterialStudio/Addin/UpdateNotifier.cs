@@ -35,9 +35,15 @@ public static class UpdateNotifier
         try
         {
             var state = UpdateState.Load();
-            if (!state.Due(DateTime.UtcNow)) return;
+            if (!state.Due(DateTime.UtcNow))
+            {
+                // Checked less than a day ago: keep showing what that check found.
+                _pending = state.KnownNewer(Current);
+                return;
+            }
             var release = await FetchNewer().ConfigureAwait(false);
             state.LastCheckUtc = DateTime.UtcNow;
+            state.Remember(release);
             state.Save();
             if (release is not null) _pending = release;
         }
@@ -84,6 +90,7 @@ public static class UpdateNotifier
             release = Task.Run(FetchNewer).GetAwaiter().GetResult();
             var state = UpdateState.Load();
             state.LastCheckUtc = DateTime.UtcNow;
+            state.Remember(release);
             state.Save();
         }
         catch (Exception)

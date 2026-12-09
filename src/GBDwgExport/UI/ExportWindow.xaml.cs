@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using Autodesk.Revit.DB;
 using Gestaobim.DwgExport.Core;
 using Gestaobim.DwgExport.Revit;
@@ -28,7 +29,8 @@ public partial class ExportWindow : Window
         Dialogs.Attach(this);
 
         _settings = settings;
-        _projectName = string.IsNullOrWhiteSpace(doc.Title) ? "Projeto" : Path.GetFileNameWithoutExtension(doc.Title);
+        // Not GetFileNameWithoutExtension: without ".rvt" in the title (Windows hides extensions) "Casa v1.2" would lose ".2".
+        _projectName = FileNamer.ProjectName(doc.Title);
         _sheets = SheetSource.Sheets(doc);
         _views = new Lazy<IReadOnlyList<ExportItem>>(() => SheetSource.Views(doc));
 
@@ -60,10 +62,9 @@ public partial class ExportWindow : Window
         }).IsChecked = true;
     }
 
-    private void OnExportSettings(object sender, RoutedEventArgs e)
+    /// <summary>Copies what the window shows into the settings and saves them.</summary>
+    private void CaptureSettings()
     {
-        var file = Dialogs.PickFile(save: true, "Configurações GB DWG Export (*.zip)|*.zip", "Exportar configurações", "GBDwgExport-configuracoes.zip");
-        if (file is null) return;
         _settings.Folder = FolderBox.Text.Trim();
         _settings.Dxf = FormatBox.SelectedIndex == 1;
         _settings.Pattern = PatternBox.SelectedIndex == 1 ? NamePattern.NumberOnly : NamePattern.NumberAndName;
@@ -71,14 +72,21 @@ public partial class ExportWindow : Window
         _settings.RevitSetup = SetupBox.SelectedItem as string is { } chosen && chosen != NoSetup ? chosen : "";
         _settings.OpenFolder = OpenBox.IsChecked == true;
         _settings.Save();
+    }
+
+    private void OnExportSettings(object sender, RoutedEventArgs e)
+    {
+        var file = Dialogs.PickFile(save: true, "Configurações GB DWG Export (*.zip)|*.zip", "Exportar configurações", "GBDwgExport-configuracoes.zip");
+        if (file is null) return;
+        CaptureSettings();
         try
         {
             SettingsTransfer.Export(_settings, file, typeof(ExportWindow).Assembly.GetName().Version?.ToString(3) ?? "0");
             Dialogs.Alert($"Configurações salvas em:\n{file}");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (TransferException error)
         {
-            Dialogs.Alert($"Não foi possível salvar o arquivo de configurações:\n{error.Message}");
+            Dialogs.Alert(error.Message, warning: true);
         }
     }
 
@@ -98,7 +106,7 @@ public partial class ExportWindow : Window
         }
         catch (TransferException error)
         {
-            Dialogs.Alert(error.Message);
+            Dialogs.Alert(error.Message, warning: true);
         }
     }
 
@@ -120,6 +128,8 @@ public partial class ExportWindow : Window
         ItemsList.ItemsSource = _view;
         GroupColumn.Width = views ? 140 : 0;
         NumberColumn.Width = views ? 0 : 110;
+        // The name pattern only applies to sheets; a view's file always takes the view's name.
+        PatternBox.IsEnabled = !views;
         UpdateCount();
     }
 
@@ -137,8 +147,18 @@ public partial class ExportWindow : Window
     {
         var total = Current.Count();
         var picked = Current.Count(item => item.IsChecked);
+        var visible = _view?.Cast<object>().Count() ?? total;
         CountText.Text = $"{picked} de {total} marcadas";
         ExportButton.IsEnabled = picked > 0;
+        ExportButton.ToolTip = picked > 0 ? null : (ViewsSelected ? "Marque pelo menos uma vista" : "Marque pelo menos uma folha");
+        AllButton.IsEnabled = visible > 0;
+        ClearButton.IsEnabled = picked > 0;
+
+        // Empty states: a project without sheets (or views), or a search that matches nothing.
+        EmptyText.Text = total == 0
+            ? (ViewsSelected ? "Este projeto não tem vistas que possam ser exportadas." : "Este projeto não tem folhas.\nCrie as folhas no Revit ou exporte as vistas.")
+            : visible == 0 ? $"Nada corresponde a \"{SearchBox.Text.Trim()}\"." : "";
+        EmptyText.Visibility = EmptyText.Text.Length > 0 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
     }
 
     private void RefreshMode()
@@ -174,7 +194,23 @@ public partial class ExportWindow : Window
         if (_ready) RefreshMode();
     }
 
-    private void OnSearchChanged(object sender, TextChangedEventArgs e) => _view?.Refresh();
+    private void OnSearchChanged(object sender, TextChangedEventArgs e)
+    {
+        SearchHint.Visibility = SearchBox.Text.Length == 0 ? System.Windows.Visibility.Visible : System.Windows.Visibility.Collapsed;
+        _view?.Refresh();
+        UpdateCount();
+    }
+
+    /// <summary>Space marks or unmarks the selected rows: all marked when any of them was unmarked, else all unmarked.</summary>
+    private void OnListKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Space || ItemsList.SelectedItems.Count == 0) return;
+        var selected = ItemsList.SelectedItems.Cast<ExportItem>().ToList();
+        var mark = selected.Any(item => !item.IsChecked);
+        foreach (var item in selected) item.IsChecked = mark;
+        UpdateCount();
+        e.Handled = true;
+    }
 
     private void OnItemToggled(object sender, RoutedEventArgs e) => UpdateCount();
 
@@ -199,9 +235,10 @@ public partial class ExportWindow : Window
     private void OnExport(object sender, RoutedEventArgs e)
     {
         var folder = FolderBox.Text.Trim();
-        if (folder.Length == 0 || folder.IndexOfAny(Path.GetInvalidPathChars()) >= 0)
+        if (FileNamer.FolderProblem(folder) is { } problem)
         {
-            Dialogs.Alert("Escolha uma pasta de destino válida.");
+            Dialogs.Alert(problem, warning: true);
+            FolderBox.Focus();
             return;
         }
         if (Mode != OutputMode.SeparateFiles && !CadcraftAvailable)
@@ -213,13 +250,7 @@ public partial class ExportWindow : Window
         var items = Current.Where(item => item.IsChecked).ToList();
         if (items.Count == 0) return;
 
-        _settings.Folder = folder;
-        _settings.Dxf = FormatBox.SelectedIndex == 1;
-        _settings.Pattern = PatternBox.SelectedIndex == 1 ? NamePattern.NumberOnly : NamePattern.NumberAndName;
-        _settings.Mode = Mode;
-        _settings.RevitSetup = SetupBox.SelectedItem as string is { } chosen && chosen != NoSetup ? chosen : "";
-        _settings.OpenFolder = OpenBox.IsChecked == true;
-        _settings.Save();
+        CaptureSettings();
 
         Request = new ExportRequest(items, _settings.Mode, _settings.Dxf, _settings.Pattern, folder, _settings.RevitSetup, _projectName);
         DialogResult = true;

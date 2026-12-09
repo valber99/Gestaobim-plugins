@@ -39,7 +39,7 @@ public static class DimensionWriter
         // Tipo de cota pelo nome do perfil: e o que faz a cota sair no padrao do escritorio (seta, tamanho de texto, unidade).
         var dimensionType = FindDimensionType(doc, rules.DimensionTypeName);
         if (dimensionType is null && !string.IsNullOrWhiteSpace(rules.DimensionTypeName))
-            report.Warnings.Add($"O tipo de cota \"{rules.DimensionTypeName}\" nao existe neste projeto: usei o tipo padrao da vista.");
+            report.Warnings.Add($"O tipo de cota \"{rules.DimensionTypeName}\" não existe neste projeto: usei o tipo padrão da vista.");
 
         foreach (var placed in chains)
         {
@@ -55,6 +55,12 @@ public static class DimensionWriter
                     ? Line.CreateBound(extraction.Point(first, placed.LinePos), extraction.Point(last, placed.LinePos))
                     : Line.CreateBound(extraction.Point(placed.LinePos, first), extraction.Point(placed.LinePos, last));
                 var dimension = doc.Create.NewDimension(view, line, refs);
+                if (dimension is null)
+                {
+                    sub.RollBack();
+                    report.Failed.Add(new FailedChain(placed.Chain.Id, "O Revit não criou a cota (as referências não formam esta cadeia)."));
+                    continue;
+                }
                 if (dimensionType is not null)
                 {
                     try { dimension.DimensionType = dimensionType; }
@@ -63,13 +69,13 @@ public static class DimensionWriter
                 doc.Regenerate();
 
                 // O Revit aceita criar uma cota entre planos que nao sao paralelos e a deixa invalida (valor -1, apagada no fim): le de volta antes.
-                var deviation = dimension is { IsValidObject: true } ? Deviation(dimension, placed) : double.PositiveInfinity;
+                var deviation = dimension.IsValidObject ? Deviation(dimension, placed) : double.PositiveInfinity;
                 if (double.IsInfinity(deviation) || deviation > DeviationFailMm)
                 {
                     sub.RollBack();
                     report.Failed.Add(new FailedChain(placed.Chain.Id, double.IsInfinity(deviation)
-                        ? "O Revit criou uma cota invalida (as referencias nao sao paralelas ou nao formam esta cadeia). A cadeia foi desfeita."
-                        : $"O Revit mediu {deviation:0.#} mm de diferenca do plano. A cadeia foi desfeita."));
+                        ? "O Revit criou uma cota inválida (as referências não são paralelas ou não formam esta cadeia). A cadeia foi desfeita."
+                        : $"O Revit mediu {deviation:0.#} mm de diferença do plano. A cadeia foi desfeita."));
                     continue;
                 }
                 var shifted = ShiftTexts(dimension, placed, view, extraction, rules);
@@ -83,7 +89,9 @@ public static class DimensionWriter
                                              or KeyNotFoundException)
             {
                 sub.RollBack();
-                report.Failed.Add(new FailedChain(placed.Chain.Id, "O Revit recusou a cadeia: " + error.Message.Split('\n')[0].Trim()));
+                report.Failed.Add(new FailedChain(placed.Chain.Id, error is KeyNotFoundException
+                    ? "Uma referência da cadeia não veio da leitura da vista."
+                    : "O Revit recusou a cadeia: " + error.Message.Split('\n')[0].Trim()));
             }
         }
         report.RevitWarningsSuppressed = preprocessor.Suppressed;

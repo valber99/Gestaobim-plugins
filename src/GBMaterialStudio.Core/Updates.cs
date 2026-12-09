@@ -49,13 +49,39 @@ public static class UpdateRules
     }
 }
 
-/// <summary>When we last asked GitHub and which version the user chose to ignore.</summary>
+/// <summary>
+/// When we last asked GitHub and what it found. Files written by older versions may still carry an
+/// "ignored_tag" key (never used by the UI): it is simply not read, and the next save drops it.
+/// </summary>
 public sealed class UpdateState
 {
     public DateTime LastCheckUtc { get; set; } = DateTime.MinValue;
-    public string IgnoredTag { get; set; } = "";
 
-    public bool Due(DateTime nowUtc) => nowUtc - LastCheckUtc >= UpdateRules.CheckInterval;
+    /// <summary>The newer release found by the last check, so the red dot survives a restart within the same day.</summary>
+    public string LatestTag { get; set; } = "";
+    public string LatestUrl { get; set; } = "";
+
+    /// <summary>Remembers what the check found (or forgets it when nothing newer was found).</summary>
+    public void Remember(ReleaseInfo? release)
+    {
+        LatestTag = release?.Tag ?? "";
+        LatestUrl = release?.Url ?? "";
+    }
+
+    /// <summary>The release remembered from the last check, if it is still newer than <paramref name="current"/>.</summary>
+    public ReleaseInfo? KnownNewer(Version current)
+    {
+        var version = UpdateRules.ParseVersion(LatestTag);
+        if (version is null || version <= UpdateRules.Normalize(current)) return null;
+        if (!LatestUrl.StartsWith("https://github.com/", StringComparison.Ordinal)) return null;
+        return new ReleaseInfo(version, LatestTag, LatestUrl, "");
+    }
+
+    /// <summary>
+    /// True once a day. A last check in the future (clock moved back, file copied from another PC) also counts as due,
+    /// otherwise the check would stay silent until the clock caught up.
+    /// </summary>
+    public bool Due(DateTime nowUtc) => LastCheckUtc > nowUtc || nowUtc - LastCheckUtc >= UpdateRules.CheckInterval;
 
     private static string FilePath => Path.Combine(StoragePaths.Home, "update-check.json");
 
@@ -69,7 +95,8 @@ public sealed class UpdateState
                 {
                     LastCheckUtc = DateTime.TryParse(data["last_check_utc"]?.GetValue<string>(), CultureInfo.InvariantCulture,
                         DateTimeStyles.RoundtripKind, out var when) ? when : DateTime.MinValue,
-                    IgnoredTag = data["ignored_tag"]?.GetValue<string>() ?? "",
+                    LatestTag = data["latest_tag"]?.GetValue<string>() ?? "",
+                    LatestUrl = data["latest_url"]?.GetValue<string>() ?? "",
                 };
             }
         }
@@ -87,7 +114,8 @@ public sealed class UpdateState
             var data = new JsonObject
             {
                 ["last_check_utc"] = LastCheckUtc.ToString("o", CultureInfo.InvariantCulture),
-                ["ignored_tag"] = IgnoredTag,
+                ["latest_tag"] = LatestTag,
+                ["latest_url"] = LatestUrl,
             };
             var temp = $"{FilePath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             File.WriteAllText(temp, data.ToJsonString(), new UTF8Encoding(false));

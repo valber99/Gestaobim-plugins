@@ -10,4 +10,8 @@
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Catalog\models-8.1.1.json" LogicalName="Gestaobim.Ai.models.json" />
+  </ItemGroup>
+
 </Project>

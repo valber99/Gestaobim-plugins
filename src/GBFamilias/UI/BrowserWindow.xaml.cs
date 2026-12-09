@@ -80,11 +80,9 @@ public partial class BrowserWindow : Window
         }
 
         var settings = FamiliasSettings.Load();
-        if (settings.Problems().Count > 0)
-        {
-            if (!SettingsWindow.Edit(null, "A pasta das famílias configurada não está acessível. Escolha outra pasta.")) return;
-            settings = FamiliasSettings.Load();
-        }
+        // A pasta das familias so e necessaria para BAIXAR. Se a configurada esta inacessivel (pasta de rede fora do ar,
+        // notebook sem VPN), a biblioteca abre mesmo assim e avisa; antes, a busca ficava bloqueada ate trocar a pasta.
+        var folderProblem = string.IsNullOrWhiteSpace(settings.DownloadsFolder) ? null : settings.DownloadProblem();
 
         LibraryService lib;
         try
@@ -97,13 +95,15 @@ public partial class BrowserWindow : Window
         }
         catch (Exception error)
         {
-            Dialogs.Alert($"Nao foi possivel abrir a biblioteca.\n\n{ServerMessages.Describe(error)}");
+            Dialogs.Alert($"Não foi possível abrir a biblioteca.\n\n{ServerMessages.Describe(error)}");
             return;
         }
 
         RevitDispatcher.Ensure();
         Instance = new BrowserWindow(lib);
         Dialogs.Attach(Instance);
+        if (folderProblem is not null)
+            Instance.ShowNotice($"A pasta das famílias não está acessível agora. {folderProblem}\nA busca funciona normalmente; para baixar e inserir, verifique a pasta em Configurações.");
         Instance.Show();
     }
 
@@ -129,7 +129,7 @@ public partial class BrowserWindow : Window
     {
         _lib = lib;
         InitializeComponent();
-        Title = $"GB Famílias — {lib.Index.All.Count} famílias";
+        Title = $"GB Famílias — {UiText.Families(lib.Index.All.Count)}";
         ResultsList.ItemsSource = _cards;
         AiCheck.IsChecked = true;
         _favorites = lib.User.Favorites();
@@ -151,6 +151,7 @@ public partial class BrowserWindow : Window
         };
         // ao voltar do Explorer ou de outro computador da rede, a marca "baixada" reflete o disco
         Activated += (_, _) => RefreshDownloadedMarks();
+        PreviewKeyDown += OnWindowKeyDown;
         Closed += (_, _) =>
         {
             _closed = true;
@@ -198,17 +199,27 @@ public partial class BrowserWindow : Window
         else if (!aiOn)
         {
             ShowResults([]);
-            StatusText.Text = "A busca por imagem precisa da busca por IA ligada.";
+            StatusText.Text = EmptyText.Text = "A busca por imagem precisa da busca por IA ligada.";
         }
         else
         {
-            ShowResults([]);
+            ShowResults([], searching: true);
             StatusText.Text = "Buscando por imagem…";
         }
 
         RebuildSidePanels();
+        UpdateClearButton();
         if (wantsSemantic) _ = RunSemanticAsync(version, sort);
         UpdateAiStatus();
+    }
+
+    /// <summary>"Limpar filtros (N)": mostra quantos filtros estao marcados e fica apagado quando nao ha nada a limpar.</summary>
+    private void UpdateClearButton()
+    {
+        var count = _spec.ActiveFilterCount;
+        var inCollection = (CollectionsList.SelectedItem as CollectionItem)?.Kind is { } kind && kind != CollectionItem.All;
+        ClearButton.Content = count > 0 ? $"Limpar filtros ({count})" : "Limpar filtros";
+        ClearButton.IsEnabled = !_spec.IsEmpty || _imageQuery is not null || inCollection;
     }
 
     private async Task RunSemanticAsync(int version, SortMode sort)
@@ -225,7 +236,13 @@ public partial class BrowserWindow : Window
             if (_closed || version != _version) return;
             if (_lib.Semantic is not { IsAlive: true } client)
             {
-                if (_imageQuery is not null) StatusText.Text = _lib.SemanticDetail;
+                if (_imageQuery is not null)
+                {
+                    ShowResults([]);
+                    StatusText.Text = EmptyText.Text = _lib.SemanticDetail.Length > 0
+                        ? _lib.SemanticDetail
+                        : "A busca por imagem precisa da busca por IA, que não está disponível.";
+                }
                 return;
             }
 
@@ -243,7 +260,11 @@ public partial class BrowserWindow : Window
         }
         catch (Exception error)
         {
-            if (!_closed && version == _version) StatusText.Text = $"A busca por IA falhou: {error.Message}";
+            if (!_closed && version == _version)
+            {
+                if (_imageQuery is not null) ShowResults([]); // sai do "Buscando…"
+                StatusText.Text = $"A busca por IA falhou: {error.Message}";
+            }
         }
     }
 
@@ -254,27 +275,43 @@ public partial class BrowserWindow : Window
             _spec.OnlyShas = null;
             return;
         }
-        _spec.OnlyShas = item.Kind switch
+        try
         {
-            CollectionItem.Favorites => [.. _favorites],
-            CollectionItem.Recents => _lib.User.Recents().Select(r => r.Sha).ToHashSet(),
-            _ => _lib.User.Collection(item.Name),
-        };
+            _spec.OnlyShas = item.Kind switch
+            {
+                CollectionItem.Favorites => [.. _favorites],
+                CollectionItem.Recents => _lib.User.Recents().Select(r => r.Sha).ToHashSet(),
+                _ => _lib.User.Collection(item.Name),
+            };
+        }
+        catch (IOException error)
+        {
+            // Outra janela do Revit segurou os dados do usuario: mostra a colecao vazia em vez de derrubar a janela.
+            _spec.OnlyShas = [];
+            StatusText.Text = error.Message;
+        }
     }
 
-    private void ShowResults(IReadOnlyList<FamilyRecord> list)
+    private void ShowResults(IReadOnlyList<FamilyRecord> list, bool searching = false)
     {
         _results = [.. list];
         _cards.Clear();
         _shown = 0;
         AppendPage();
         EmptyText.Visibility = _results.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_results.Count == 0)
+            EmptyText.Text = UiText.EmptyResults(CurrentScope, _spec.HasFiltersBesidesCollection || _imageQuery is not null, searching);
         if (_cards.Count > 0) ResultsList.ScrollIntoView(_cards[0]);
-        var total = _lib.Index.All.Count;
-        StatusText.Text = _results.Count == total
-            ? $"{total} famílias"
-            : $"{_results.Count} de {total} famílias";
+        StatusText.Text = UiText.ResultCount(_results.Count, _lib.Index.All.Count);
     }
+
+    private ResultsScope CurrentScope => (CollectionsList.SelectedItem as CollectionItem)?.Kind switch
+    {
+        CollectionItem.Favorites => ResultsScope.Favorites,
+        CollectionItem.Recents => ResultsScope.Recents,
+        CollectionItem.Custom => ResultsScope.Collection,
+        _ => ResultsScope.Library,
+    };
 
     private void AppendPage()
     {
@@ -283,7 +320,7 @@ public partial class BrowserWindow : Window
         _shown = _cards.Count;
         var remaining = _results.Count - _shown;
         ShowMoreButton.Visibility = remaining > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ShowMoreButton.Content = $"Mostrar mais ({remaining})";
+        ShowMoreButton.Content = $"Mostrar mais ({UiText.Number(remaining)})";
     }
 
     // ------------------------------------------------------------------ painel lateral
@@ -297,7 +334,14 @@ public partial class BrowserWindow : Window
                      (Facet.RevitCategory, "Categoria no Revit"),
                  })
         {
-            var filter = new TextBox { Margin = new Thickness(0, 0, 0, 4), Padding = new Thickness(3), ToolTip = "Filtrar esta lista" };
+            var filter = new TextBox { Margin = new Thickness(0, 0, 0, 4), Padding = new Thickness(3), ToolTip = "Filtrar esta lista (Esc limpa)" };
+            System.Windows.Automation.AutomationProperties.SetName(filter, $"Filtrar {title}");
+            filter.KeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Escape || filter.Text.Length == 0) return;
+                filter.Clear();
+                e.Handled = true;
+            };
             var panel = new FacetPanel
             {
                 Facet = facet, Title = title, Filter = filter,
@@ -363,13 +407,22 @@ public partial class BrowserWindow : Window
     {
         var keepKind = (CollectionsList.SelectedItem as CollectionItem)?.Kind ?? CollectionItem.All;
         var keepName = (CollectionsList.SelectedItem as CollectionItem)?.Name;
-        var items = new List<CollectionItem>
+        List<CollectionItem> items;
+        try
         {
-            new(CollectionItem.All, "Todas as famílias", _lib.Index.All.Count),
-            new(CollectionItem.Favorites, "★ Favoritas", _favorites.Count),
-            new(CollectionItem.Recents, "Recentes", _lib.User.Recents().Count),
-        };
-        items.AddRange(_lib.User.CollectionNames().Select(n => new CollectionItem(CollectionItem.Custom, n, _lib.User.Collection(n).Count)));
+            items =
+            [
+                new(CollectionItem.All, "Todas as famílias", _lib.Index.All.Count),
+                new(CollectionItem.Favorites, "★ Favoritas", _favorites.Count),
+                new(CollectionItem.Recents, "Recentes", _lib.User.Recents().Count),
+            ];
+            items.AddRange(_lib.User.CollectionNames().Select(n => new CollectionItem(CollectionItem.Custom, n, _lib.User.Collection(n).Count)));
+        }
+        catch (IOException error)
+        {
+            StatusText.Text = error.Message; // mantem a lista atual; a proxima alteracao tenta de novo
+            return;
+        }
 
         _suppress = true;
         CollectionsList.ItemsSource = items;
@@ -390,6 +443,19 @@ public partial class BrowserWindow : Window
     {
         if (e.Key == Key.Enter) { _debounce.Stop(); Refresh(); e.Handled = true; }
         else if (e.Key == Key.Escape) { SearchBox.Clear(); e.Handled = true; }
+        else if (e.Key == Key.Down && _cards.Count > 0) { FocusResults(); e.Handled = true; }
+    }
+
+    /// <summary>Seta para baixo na busca: vai para o cartao selecionado (ou o primeiro); dali, Enter insere.</summary>
+    private void FocusResults()
+    {
+        if (_debounce.IsEnabled) { _debounce.Stop(); Refresh(); } // a lista precisa refletir o que acabou de ser digitado
+        if (_cards.Count == 0) return;
+        var card = ResultsList.SelectedItem as CardItem ?? _cards[0];
+        ResultsList.SelectedItem = card;
+        ResultsList.ScrollIntoView(card);
+        ResultsList.UpdateLayout();
+        (ResultsList.ItemContainerGenerator.ContainerFromItem(card) as ListBoxItem)?.Focus();
     }
 
     private void OnSortChanged(object sender, SelectionChangedEventArgs e) => QueueRefresh();
@@ -456,22 +522,37 @@ public partial class BrowserWindow : Window
         if (AiCheck.IsChecked != true)
         {
             AiStatusText.Text = "";
+            AiStatusText.ToolTip = null;
             return;
         }
-        AiStatusText.Text = _lib.SemanticState switch
+        var state = _lib.SemanticState;
+        AiStatusText.Text = state switch
         {
             SemanticState.Ready => "IA pronta",
             SemanticState.Starting => "IA iniciando…",
             SemanticState.Unavailable => "IA indisponível",
             _ => "",
         };
-        AiStatusText.ToolTip = _lib.SemanticDetail;
+        // Verde = pronta; cinza = iniciando; ambar = indisponivel (antes tudo verde, ate a falha).
+        AiStatusText.Foreground = new SolidColorBrush(state switch
+        {
+            SemanticState.Ready => Color.FromRgb(0x15, 0x80, 0x3D),
+            SemanticState.Unavailable => Color.FromRgb(0xB4, 0x53, 0x09),
+            _ => Color.FromRgb(0x64, 0x74, 0x8B),
+        });
+        AiStatusText.ToolTip = state == SemanticState.Unavailable
+            ? $"{_lib.SemanticDetail}\nA busca por texto e os filtros continuam funcionando. Desmarque e marque \u201cBusca por IA\u201d para tentar de novo."
+            : _lib.SemanticDetail.Length > 0 ? _lib.SemanticDetail : null;
     }
 
     private async void OnAiToggled(object sender, RoutedEventArgs e)
     {
         if (!_ready) return;
-        if (AiCheck.IsChecked == true) await StartAiAsync();
+        if (AiCheck.IsChecked == true)
+        {
+            _lib.AllowSemanticRetry(); // ligar de novo tenta outra vez se a IA tinha falhado
+            await StartAiAsync();
+        }
         QueueRefresh();
     }
 
@@ -482,12 +563,12 @@ public partial class BrowserWindow : Window
         try
         {
             var info = new FileInfo(path);
-            if (info.Length > 16 * 1024 * 1024) { Dialogs.Alert("A imagem e grande demais (maximo 16 MB)."); return; }
+            if (info.Length > 16 * 1024 * 1024) { Dialogs.Alert("A imagem é grande demais (máximo 16 MB)."); return; }
             SetImageQuery(File.ReadAllBytes(path), $"Imagem: {info.Name}");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Dialogs.Alert($"Nao foi possivel ler a imagem.\n\n{error.Message}");
+            Dialogs.Alert($"Não foi possível ler a imagem.\n\n{error.Message}");
         }
     }
 
@@ -511,7 +592,7 @@ public partial class BrowserWindow : Window
     {
         if (_selected is null) return;
         var png = _lib.Db.GetPreview(_selected.Record.Id);
-        if (png is null) { Dialogs.Alert("Esta familia nao tem preview para comparar."); return; }
+        if (png is null) { Dialogs.Alert("Esta família não tem preview para comparar."); return; }
         SearchBox.Clear();
         SetImageQuery(png, $"Parecidas com: {_selected.Title}");
     }
@@ -554,14 +635,16 @@ public partial class BrowserWindow : Window
         TagsPanel.Children.Clear();
         foreach (var tag in r.Tags.Take(20))
         {
-            var chip = new Border
+            // Botao (e nao so uma borda clicavel): alcancavel pelo Tab e acionavel pelo Enter/Espaco.
+            var chip = new Button
             {
-                Background = new SolidColorBrush(Color.FromRgb(0xE8, 0xF0, 0xFA)), CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 4, 4), Cursor = Cursors.Hand,
+                Content = tag, FontSize = 11, MinWidth = 0, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 4, 4),
+                Background = new SolidColorBrush(Color.FromRgb(0xE8, 0xF0, 0xFA)), BorderBrush = Brushes.Transparent,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x20, 0x4E, 0x80)),
                 ToolTip = "Buscar por esta palavra-chave",
-                Child = new TextBlock { Text = tag, FontSize = 11, Foreground = new SolidColorBrush(Color.FromRgb(0x20, 0x4E, 0x80)) },
             };
-            chip.MouseLeftButtonUp += (_, _) => SearchBox.Text = tag;
+            System.Windows.Automation.AutomationProperties.SetName(chip, $"Buscar por {tag}");
+            chip.Click += (_, _) => { SearchBox.Text = tag; SearchBox.Focus(); SearchBox.CaretIndex = SearchBox.Text.Length; };
             TagsPanel.Children.Add(chip);
         }
 
@@ -572,7 +655,7 @@ public partial class BrowserWindow : Window
         if (!string.IsNullOrEmpty(r.Style)) meta.Add($"Estilo: {r.Style}");
         if (!string.IsNullOrEmpty(r.RevitVersion)) meta.Add($"Salva no Revit: {_lib.Index.Label(Facet.RevitVersion, r.RevitVersion)}");
         if (!string.IsNullOrEmpty(r.RevitCategory)) meta.Add($"Categoria no Revit: {r.RevitCategory}");
-        if (r.Copies > 0) meta.Add($"Há {r.Copies} cópia(s) idêntica(s) na pasta de origem");
+        if (UiText.Copies(r.Copies) is { } copies) meta.Add(copies);
         DetailMeta.Text = string.Join("\n", meta);
 
         var note = FamilyCompat.Note(r.RevitVersion, RevitContext.RevitYear);
@@ -582,26 +665,54 @@ public partial class BrowserWindow : Window
         if (_lib.Session is not null)
         {
             var have = _lib.IsAvailable(r);
-            var size = r.SizeBytes > 0 ? $" ({r.SizeBytes / 1048576.0:0.#} MB)" : "";
+            var size = r.SizeBytes > 0 ? $" ({UiText.Size(r.SizeBytes)})" : "";
             DetailPath.Text = $"{r.RelPath}\n{(have ? "Já baixada: funciona sem internet." : "Será baixada do servidor ao inserir" + size + ".")}";
             InsertButton.Content = have ? "Inserir no projeto" : "Baixar e inserir";
         }
-        FavoriteButton.Content = card.IsFavorite ? "★ Favorita" : "☆ Favoritar";
+        UpdateFavoriteButton(card);
         SimilarButton.IsEnabled = r.HasPreview;
+        SimilarButton.ToolTip = r.HasPreview
+            ? "Acha famílias com aparência parecida usando a busca por IA"
+            : "Esta família não tem preview para comparar";
     }
 
     private void OnSelectedCardChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (sender is not CardItem card || card != _selected) return;
         if (e.PropertyName == nameof(CardItem.Thumbnail)) DetailImage.Source = card.Thumbnail;
-        if (e.PropertyName == nameof(CardItem.IsFavorite)) FavoriteButton.Content = card.IsFavorite ? "★ Favorita" : "☆ Favoritar";
+        if (e.PropertyName == nameof(CardItem.IsFavorite)) UpdateFavoriteButton(card);
+    }
+
+    private void UpdateFavoriteButton(CardItem card)
+    {
+        FavoriteButton.Content = card.IsFavorite ? "★ Favorita" : "☆ Favoritar";
+        FavoriteButton.ToolTip = card.StarToolTip;
     }
 
     // ------------------------------------------------------------------ favoritos e colecoes
 
+    /// <summary>
+    /// Grava favoritos/colecoes. O arquivo pode estar preso por outra janela do Revit (ou sem permissao): avisa em vez
+    /// de deixar a excecao derrubar a janela.
+    /// </summary>
+    private static bool TryUserData(Action action)
+    {
+        try
+        {
+            action();
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Dialogs.Alert($"Não foi possível salvar favoritos e coleções.\n\n{error.Message}");
+            return false;
+        }
+    }
+
     private void ToggleFavorite(CardItem card)
     {
-        var now = _lib.User.ToggleFavorite(card.Record.Sha);
+        var now = false;
+        if (!TryUserData(() => now = _lib.User.ToggleFavorite(card.Record.Sha))) return;
         if (now) _favorites.Add(card.Record.Sha); else _favorites.Remove(card.Record.Sha);
         card.IsFavorite = now;
         RebuildCollections();
@@ -623,15 +734,14 @@ public partial class BrowserWindow : Window
     {
         var name = Dialogs.Prompt("Nome da nova coleção:", "Nova coleção");
         if (name is null) return;
-        _lib.User.CreateCollection(name);
-        RebuildCollections();
+        if (TryUserData(() => _lib.User.CreateCollection(name))) RebuildCollections();
     }
 
     private void OnDeleteCollection(object sender, RoutedEventArgs e)
     {
         if (CollectionsList.SelectedItem is not CollectionItem { Kind: CollectionItem.Custom } item) return;
         if (!Dialogs.Alert($"Excluir a coleção \"{item.Name}\"? As famílias continuam na biblioteca.", ask: true)) return;
-        _lib.User.DeleteCollection(item.Name);
+        if (!TryUserData(() => _lib.User.DeleteCollection(item.Name))) return;
         CollectionsList.SelectedIndex = 0;
         RebuildCollections();
         QueueRefresh();
@@ -641,14 +751,16 @@ public partial class BrowserWindow : Window
     {
         if (_selected is null) return;
         var sha = _selected.Record.Sha;
-        var members = _lib.User.CollectionNames().ToDictionary(n => n, n => _lib.User.Collection(n).Contains(sha));
+        Dictionary<string, bool> members = [];
+        if (!TryUserData(() => members = _lib.User.CollectionNames().ToDictionary(n => n, n => _lib.User.Collection(n).Contains(sha)))) return;
         var menu = new ContextMenu { PlacementTarget = CollectionButton, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
         foreach (var (name, isMember) in members)
         {
             var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = isMember };
             item.Click += (_, _) =>
             {
-                if (item.IsChecked) _lib.User.AddToCollection(name, sha); else _lib.User.RemoveFromCollection(name, sha);
+                var add = item.IsChecked;
+                if (!TryUserData(() => { if (add) _lib.User.AddToCollection(name, sha); else _lib.User.RemoveFromCollection(name, sha); })) return;
                 RebuildCollections();
                 if (CollectionsList.SelectedItem is CollectionItem { Kind: CollectionItem.Custom } sel
                     && string.Equals(sel.Name, name, StringComparison.OrdinalIgnoreCase))
@@ -662,9 +774,9 @@ public partial class BrowserWindow : Window
         {
             var name = Dialogs.Prompt("Nome da nova coleção:", "Nova coleção");
             if (name is null) return;
-            _lib.User.CreateCollection(name);
-            _lib.User.AddToCollection(name, sha);
+            if (!TryUserData(() => { _lib.User.CreateCollection(name); _lib.User.AddToCollection(name, sha); })) return;
             RebuildCollections();
+            if (CollectionsList.SelectedItem is CollectionItem { Kind: CollectionItem.Custom }) QueueRefresh();
         };
         menu.Items.Add(create);
         menu.IsOpen = true;
@@ -694,7 +806,7 @@ public partial class BrowserWindow : Window
         if (_lib.Settings.DownloadProblem() is { } folderProblem)
         {
             // Primeira insercao: a pasta e obrigatoria para baixar. A janela reabre com a configuracao nova.
-            if (SettingsWindow.Edit(this, $"Para baixar e inserir famílias, escolha a pasta onde elas serão guardadas.\n{folderProblem}"))
+            if (SettingsWindow.Edit(this, $"Para baixar e inserir famílias, escolha a pasta onde elas serão guardadas.\n{folderProblem}", requireFolder: true))
             {
                 Close();
                 ShowOrActivate();
@@ -703,7 +815,7 @@ public partial class BrowserWindow : Window
         }
         if (_lib.FamilyPath(record) is null)
         {
-            Dialogs.Alert("O caminho desta familia no banco e invalido (fora da pasta da biblioteca).");
+            Dialogs.Alert("O caminho desta família no catálogo é inválido (fora da pasta das famílias).");
             return;
         }
         var note = FamilyCompat.Note(record.RevitVersion, RevitContext.RevitYear);
@@ -753,6 +865,10 @@ public partial class BrowserWindow : Window
             {
                 if (result.Outcome != InsertOutcome.Failed) _lib.User.AddRecent(record.Sha);
             }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // nao registrar em "Recentes" nao e motivo para um aviso de erro depois de inserir
+            }
             finally
             {
                 Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, () =>
@@ -793,8 +909,8 @@ public partial class BrowserWindow : Window
                     DownloadBar.IsIndeterminate = false;
                     DownloadBar.Maximum = p.Total;
                     DownloadBar.Value = p.Done;
-                    StatusText.Text = $"Baixando {record.Title}… {p.Done * 100 / p.Total}% ({p.Done / 1048576.0:0.#} de {p.Total / 1048576.0:0.#} MB)";
                 }
+                StatusText.Text = UiText.DownloadProgress(record.Title, p.Done, p.Total);
             });
             SetBusy(true, _lib.IsAvailable(record) ? $"Conferindo {record.Title}…" : $"Baixando {record.Title}…");
             try
@@ -934,8 +1050,38 @@ public partial class BrowserWindow : Window
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            Dialogs.Alert($"Nao foi possivel abrir a pasta.\n\n{error.Message}");
+            Dialogs.Alert($"Não foi possível abrir a pasta.\n\n{error.Message}");
         }
+    }
+
+    // ------------------------------------------------------------------ aviso e teclado
+
+    /// <summary>Faixa amarela sob a busca, para avisos que nao podem sumir na proxima atualizacao da barra de status.</summary>
+    private void ShowNotice(string message)
+    {
+        NoticeText.Text = message;
+        NoticeBar.Visibility = Visibility.Visible;
+    }
+
+    private void OnCloseNotice(object sender, RoutedEventArgs e) => NoticeBar.Visibility = Visibility.Collapsed;
+
+    /// <summary>Ctrl+F vai para a busca (como no navegador).</summary>
+    private void OnWindowKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>Enter num cartao insere a familia (o mesmo que dois cliques).</summary>
+    private void OnResultsKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || _selected is null || e.OriginalSource is Button) return;
+        InsertSelected();
+        e.Handled = true;
     }
 
     private void OnSettings(object sender, RoutedEventArgs e)

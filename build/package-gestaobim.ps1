@@ -23,7 +23,7 @@ $root = Split-Path $PSScriptRoot
 
 # Uma versao so: os cinco plugins tem de concordar.
 $versions = @{}
-foreach ($p in 'GBMaterialStudio', 'GBDwgExport', 'GBFamilias', 'GBCotas', 'GBRender') {
+foreach ($p in 'GBMaterialStudio', 'GBDwgExport', 'GBFamilias', 'GBCotas', 'GBRender', 'GBLayout') {
     [xml]$xml = Get-Content (Join-Path $root "src\$p\$p.csproj")
     $versions[$p] = [string]($xml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
 }
@@ -68,8 +68,9 @@ Modelos ONNX da busca por IA (GB Familias)
 
 foreach ($required in 'GBMaterialStudio.addin', 'GBDwgExport.addin', 'GBFamilias.addin', 'Install.ps1', 'catalog\catalog.sqlite', 'catalog\catalog.version',
                       'tools\gbfam\gbfam.exe', 'tools\cadcraft', '2025\GBFamilias\GBFamilias.dll', '2027\GBMaterialStudio\GBMaterialStudio.dll', '2026\GBDwgExport\GBDwgExport.dll',
-                      'GBCotas.addin', 'GBRender.addin', 'tools\cliproxyapi\cli-proxy-api.exe', 'tools\cliproxyapi\LICENSE-CLIProxyAPI.txt', 'THIRD-PARTY.txt',
-                      '2025\GBCotas\GBCotas.dll', '2026\GBCotas\GBCotas.dll', '2027\GBCotas\GBCotas.dll', '2025\GBRender\GBRender.dll', '2026\GBRender\GBRender.dll', '2027\GBRender\GBRender.dll') {
+                      'GBCotas.addin', 'GBRender.addin', 'GBLayout.addin', 'tools\cliproxyapi\cli-proxy-api.exe', 'tools\cliproxyapi\LICENSE-CLIProxyAPI.txt', 'THIRD-PARTY.txt',
+                      '2025\GBCotas\GBCotas.dll', '2026\GBCotas\GBCotas.dll', '2027\GBCotas\GBCotas.dll', '2025\GBRender\GBRender.dll', '2026\GBRender\GBRender.dll', '2027\GBRender\GBRender.dll',
+                      '2025\GBLayout\GBLayout.dll', '2026\GBLayout\GBLayout.dll', '2027\GBLayout\GBLayout.dll') {
     if (-not (Test-Path (Join-Path $stage $required))) { throw "Falta no pacote: $required" }
 }
 if (@(Get-ChildItem $stage -Recurse -Filter *.rfa).Count -gt 0) { throw 'O pacote nao deve levar arquivos .rfa (o servidor entrega as familias).' }

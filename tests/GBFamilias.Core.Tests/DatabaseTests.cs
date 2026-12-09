@@ -105,7 +105,7 @@ public sealed class DatabaseTests : IDisposable
     public void MissingFileGivesAClearError()
     {
         var ex = Assert.Throws<FileNotFoundException>(() => LibraryDb.Open(Path.Combine(_dir, "nao-existe.sqlite")));
-        Assert.Contains("nao encontrado", ex.Message);
+        Assert.Contains("não encontrado", ex.Message);
     }
 }
 
@@ -168,6 +168,6 @@ public class RealLibraryTests
     {
         var error = await Assert.ThrowsAsync<SemanticException>(() =>
             SemanticClient.StartAsync(@"C:\nao\existe\gbfam.exe", "x.sqlite", TimeSpan.FromSeconds(2)));
-        Assert.Contains("nao encontrado", error.Message);
+        Assert.Contains("não encontrado", error.Message);
     }
 }

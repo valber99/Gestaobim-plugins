@@ -45,7 +45,7 @@ public sealed class ExportSettings
     public string RevitSetup { get; set; } = "";
     public bool OpenFolder { get; set; } = true;
 
-    private static readonly JsonSerializerOptions Options = new()
+    internal static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
@@ -56,12 +56,25 @@ public sealed class ExportSettings
         try
         {
             var text = File.ReadAllText(path ?? DwgPaths.SettingsFile, Encoding.UTF8);
-            return JsonSerializer.Deserialize<ExportSettings>(text, Options) ?? new ExportSettings();
+            return (JsonSerializer.Deserialize<ExportSettings>(text, Options) ?? new ExportSettings()).Normalized();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
             return new ExportSettings();
         }
+    }
+
+    /// <summary>
+    /// Fixes what a hand-edited or old file can hold: <c>null</c> text (would break the window) and enum numbers that name
+    /// no option (the JSON converter accepts any integer). Returns this instance.
+    /// </summary>
+    public ExportSettings Normalized()
+    {
+        Folder = (Folder ?? "").Trim();
+        RevitSetup = (RevitSetup ?? "").Trim();
+        if (!Enum.IsDefined(Pattern)) Pattern = NamePattern.NumberAndName;
+        if (!Enum.IsDefined(Mode)) Mode = OutputMode.MultipleLayouts;
+        return this;
     }
 
     public void Save(string? path = null)
@@ -86,25 +99,30 @@ public sealed class TransferException(string message) : Exception(message);
 /// <summary>Packs the settings into a .zip with a manifest, and reads one back, so they move between machines.</summary>
 public static class SettingsTransfer
 {
+    private static JsonSerializerOptions Options => ExportSettings.Options;
+
     public const string Product = "GBDwgExport";
     private const string ManifestEntry = "manifest.json";
     private const string SettingsEntry = "settings.json";
 
+    /// <summary>Writes the package. Any file error (folder read-only, the .zip open elsewhere) becomes a <see cref="TransferException"/>.</summary>
     public static void Export(ExportSettings settings, string zipPath, string version)
     {
-        if (File.Exists(zipPath)) File.Delete(zipPath);
-        using var archive = ZipFile.Open(zipPath, ZipArchiveMode.Create);
-        var manifest = new JsonObject { ["product"] = Product, ["version"] = version, ["created_utc"] = DateTime.UtcNow.ToString("o") };
-        Write(archive, ManifestEntry, manifest.ToJsonString());
-        var temp = Path.GetTempFileName();
         try
         {
-            settings.Save(temp);
-            Write(archive, SettingsEntry, File.ReadAllText(temp, Encoding.UTF8));
+            // Built in memory first, so a failure never leaves a half-written package nor deletes the previous one.
+            using var buffer = new MemoryStream();
+            using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var manifest = new JsonObject { ["product"] = Product, ["version"] = version, ["created_utc"] = DateTime.UtcNow.ToString("o") };
+                Write(archive, ManifestEntry, manifest.ToJsonString());
+                Write(archive, SettingsEntry, JsonSerializer.Serialize(settings, Options));
+            }
+            File.WriteAllBytes(zipPath, buffer.ToArray());
         }
-        finally
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            File.Delete(temp);
+            throw new TransferException($"Não foi possível salvar o pacote de configurações: {error.Message}");
         }
     }
 
@@ -115,15 +133,15 @@ public static class SettingsTransfer
             using var archive = ZipFile.OpenRead(zipPath);
             var manifestText = Read(archive, ManifestEntry);
             if (JsonNode.Parse(manifestText) is not JsonObject manifest || manifest["product"]?.GetValue<string>() != Product)
-                throw new TransferException("Este arquivo nao e um pacote de configuracoes do GB DWG Export.");
+                throw new TransferException("Este arquivo não é um pacote de configurações do GB DWG Export.");
 
-            var settings = JsonSerializer.Deserialize<ExportSettings>(Read(archive, SettingsEntry),
-                new JsonSerializerOptions { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } });
-            return settings ?? throw new TransferException("O arquivo de configuracoes esta vazio.");
+            var settings = JsonSerializer.Deserialize<ExportSettings>(Read(archive, SettingsEntry), Options);
+            return settings?.Normalized() ?? throw new TransferException("O pacote de configurações está vazio.");
         }
-        catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or IOException)
+        catch (Exception error) when (error is InvalidDataException or JsonException or InvalidOperationException or IOException
+                                          or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            throw new TransferException($"Nao foi possivel ler o pacote: {error.Message}");
+            throw new TransferException($"Não foi possível ler o pacote: {error.Message}");
         }
     }
 
@@ -136,7 +154,7 @@ public static class SettingsTransfer
 
     private static string Read(ZipArchive archive, string name)
     {
-        var entry = archive.GetEntry(name) ?? throw new TransferException($"Falta '{name}' no pacote.");
+        var entry = archive.GetEntry(name) ?? throw new TransferException($"O pacote está incompleto: falta '{name}'.");
         using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
         return reader.ReadToEnd();
     }

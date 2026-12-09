@@ -42,7 +42,7 @@ public static class FamilyInserter
     /// </summary>
     public static (Family? Family, string? Error, bool Reused) LoadInto(Document doc, string path)
     {
-        if (!File.Exists(path)) return (null, $"O arquivo da familia nao foi encontrado:\n{path}", false);
+        if (!File.Exists(path)) return (null, $"O arquivo da família não foi encontrado:\n{path}", false);
 
         var name = Path.GetFileNameWithoutExtension(path);
         var family = new FilteredElementCollector(doc).OfClass(typeof(Family)).Cast<Family>()
@@ -56,7 +56,7 @@ public static class FamilyInserter
             if (!doc.LoadFamily(path, new LoadOptions(), out family) || family is null)
             {
                 transaction.RollBack();
-                return (null, "O Revit nao conseguiu carregar esta familia.", false);
+                return (null, "O Revit não conseguiu carregar esta família.", false);
             }
             transaction.Commit();
             return (family, null, false);
@@ -64,28 +64,28 @@ public static class FamilyInserter
         catch (Exception error)
         {
             if (transaction.GetStatus() == TransactionStatus.Started) transaction.RollBack();
-            return (null, $"O Revit nao conseguiu carregar esta familia:\n{error.Message}", false);
+            return (null, $"O Revit não conseguiu carregar esta família:\n{error.Message}", false);
         }
     }
 
     public static InsertResult Run(UIApplication app, string path)
     {
-        if (!File.Exists(path)) return new(InsertOutcome.Failed, $"O arquivo da familia nao foi encontrado:\n{path}");
+        if (!File.Exists(path)) return new(InsertOutcome.Failed, $"O arquivo da família não foi encontrado:\n{path}");
 
         var uiDoc = app.ActiveUIDocument;
-        if (uiDoc is null) return new(InsertOutcome.Failed, "Abra um projeto antes de inserir uma familia.");
+        if (uiDoc is null) return new(InsertOutcome.Failed, "Abra um projeto antes de inserir uma família.");
         var doc = uiDoc.Document;
 
         var (family, loadError, _) = LoadInto(doc, path);
-        if (family is null) return new(InsertOutcome.Failed, loadError ?? "O Revit nao conseguiu carregar esta familia.");
+        if (family is null) return new(InsertOutcome.Failed, loadError ?? "O Revit não conseguiu carregar esta família.");
 
         if (doc.IsFamilyDocument)
-            return new(InsertOutcome.LoadedOnly, $"A familia \"{family.Name}\" foi carregada neste documento de familia.");
+            return new(InsertOutcome.LoadedOnly, $"A família \"{family.Name}\" foi carregada neste documento de família.");
 
         var symbol = family.GetFamilySymbolIds().Select(id => doc.GetElement(id)).OfType<FamilySymbol>()
             .OrderBy(s => s.Name, StringComparer.CurrentCultureIgnoreCase).FirstOrDefault();
         if (symbol is null)
-            return new(InsertOutcome.LoadedOnly, $"A familia \"{family.Name}\" foi carregada, mas nao tem tipos para posicionar.");
+            return new(InsertOutcome.LoadedOnly, $"A família \"{family.Name}\" foi carregada, mas não tem tipos para posicionar.");
 
         if (!symbol.IsActive)
         {
@@ -99,19 +99,19 @@ public static class FamilyInserter
         try
         {
             uiDoc.PromptForFamilyInstancePlacement(symbol);
-            return new(InsertOutcome.Placed, $"Familia \"{family.Name}\" inserida.");
+            return new(InsertOutcome.Placed, $"Família \"{family.Name}\" inserida.");
         }
         catch (Autodesk.Revit.Exceptions.OperationCanceledException)
         {
-            return new(InsertOutcome.Cancelled, $"A familia \"{family.Name}\" foi carregada. Posicionamento cancelado.");
+            return new(InsertOutcome.Cancelled, $"A família \"{family.Name}\" foi carregada. Posicionamento cancelado.");
         }
         catch (Exception error) when (error is Autodesk.Revit.Exceptions.ArgumentException
                                           or Autodesk.Revit.Exceptions.InvalidOperationException
                                           or InvalidOperationException)
         {
             return new(InsertOutcome.LoadedOnly,
-                $"A familia \"{family.Name}\" foi carregada, mas nao pode ser posicionada nesta vista " +
-                $"(por exemplo perfis, anotacoes ou acessorios MEP). Procure-a no Navegador de Projeto.");
+                $"A família \"{family.Name}\" foi carregada, mas não pode ser posicionada nesta vista " +
+                $"(por exemplo perfis, anotações ou acessórios MEP). Procure-a no Navegador de Projeto.");
         }
     }
 }

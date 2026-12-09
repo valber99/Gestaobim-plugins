@@ -109,9 +109,9 @@ public static class FamilyCompat
         if (!int.TryParse(familyVersion.TrimStart('~'), out var year)) return null;
         var label = estimated ? $"cerca de {year}" : year.ToString();
         if (year > revitYear)
-            return $"Esta familia foi salva no Revit {label}, mais novo que o seu ({revitYear}). O Revit nao consegue abri-la.";
+            return $"Esta família foi salva no Revit {label}, mais novo que o seu ({revitYear}). O Revit não consegue abri-la.";
         if (year < revitYear - 1)
-            return $"Esta familia foi criada no Revit {label}. O Revit {revitYear} vai atualiza-la ao carregar (o arquivo original nao muda).";
+            return $"Esta família foi criada no Revit {label}. O Revit {revitYear} vai atualizá-la ao carregar (o arquivo original não muda).";
         return null;
     }
 }

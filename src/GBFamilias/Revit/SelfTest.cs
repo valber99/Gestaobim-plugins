@@ -164,7 +164,7 @@ internal static class SelfTest
         if (newer is null) log.Info($"nenhuma familia do catalogo foi salva em Revit mais novo que {year}");
         else
             log.Check("familia salva em Revit mais novo recebe o aviso 'nao consegue abrir'",
-                FamilyCompat.Note(newer.RevitVersion, year)?.Contains("nao consegue abri", StringComparison.Ordinal) == true, $"{newer.Title} ({newer.RevitVersion})");
+                FamilyCompat.Note(newer.RevitVersion, year)?.Contains("não consegue abri", StringComparison.Ordinal) == true, $"{newer.Title} ({newer.RevitVersion})");
 
         // ---- baixar, carregar e posicionar num projeto novo (em memoria)
         var candidates = lib.Index.All

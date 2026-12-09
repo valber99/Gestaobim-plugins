@@ -9,7 +9,9 @@ namespace Gestaobim.MaterialStudio.UI;
 /// <summary>Brushes and previews shown in the editor.</summary>
 public static class Visuals
 {
-    private static readonly Dictionary<long, Brush> PatternCache = [];
+    // Keyed by UniqueId: element ids repeat between documents, so an id alone would show another project's pattern.
+    private static readonly Dictionary<string, Brush> PatternCache = [];
+    private static readonly Dictionary<string, Brush?> ThumbnailCache = new(StringComparer.OrdinalIgnoreCase);
 
     public static SolidColorBrush ToBrush(string hex)
     {
@@ -84,11 +86,49 @@ public static class Visuals
         }
     }
 
+    /// <summary>
+    /// A small texture preview for lists: decoded at <paramref name="width"/> pixels and cached by path, so a list of
+    /// hundreds of materials does not decode every full-size image again on each refresh.
+    /// </summary>
+    public static Brush? TextureThumbnail(string? imagePath, int width = 64)
+    {
+        var resolved = TexturePaths.Resolve(imagePath);
+        if (string.IsNullOrEmpty(resolved)) return null;
+        if (ThumbnailCache.TryGetValue(resolved, out var cached)) return cached;
+        Brush? brush = null;
+        try
+        {
+            if (File.Exists(resolved))
+            {
+                var bitmap = new BitmapImage();
+                using (var stream = new FileStream(resolved, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    bitmap.BeginInit();
+                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                    bitmap.DecodePixelWidth = width;
+                    bitmap.StreamSource = stream;
+                    bitmap.EndInit();
+                }
+                bitmap.Freeze();
+                var image = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
+                image.Freeze();
+                brush = image;
+            }
+        }
+        catch (Exception)
+        {
+            brush = null;
+        }
+        if (ThumbnailCache.Count > 2000) ThumbnailCache.Clear();
+        ThumbnailCache[resolved] = brush;
+        return brush;
+    }
+
     /// <summary>A small drawing that suggests a fill pattern (lines, dots, dashes, solid).</summary>
     public static Brush? PatternPreview(FillPatternElement? element)
     {
         if (element is null) return null;
-        var key = element.Id.Value;
+        var key = element.UniqueId;
         if (PatternCache.TryGetValue(key, out var cached)) return cached;
         try
         {
@@ -133,7 +173,7 @@ public static class Visuals
         }
     }
 
-    private static Brush Cache(long key, Brush brush)
+    private static Brush Cache(string key, Brush brush)
     {
         PatternCache[key] = brush;
         return brush;

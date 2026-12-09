@@ -32,7 +32,7 @@ public sealed class SemanticClient : IDisposable
     /// <summary>Inicia o servidor e espera ele ficar pronto (os modelos levam alguns segundos para carregar).</summary>
     public static async Task<SemanticClient> StartAsync(string gbfamExe, string dbPath, TimeSpan timeout, CancellationToken cancel = default)
     {
-        if (!File.Exists(gbfamExe)) throw new SemanticException($"gbfam.exe nao encontrado: {gbfamExe}");
+        if (!File.Exists(gbfamExe)) throw new SemanticException($"gbfam.exe não encontrado: {gbfamExe}");
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
         var info = new ProcessStartInfo(gbfamExe)
         {
@@ -47,7 +47,7 @@ public sealed class SemanticClient : IDisposable
         };
         foreach (var arg in new[] { "--db", dbPath, "serve", "--token", token, "--exit-on-stdin-eof" }) info.ArgumentList.Add(arg);
 
-        var process = Process.Start(info) ?? throw new SemanticException("Nao foi possivel iniciar o gbfam.exe.");
+        var process = Process.Start(info) ?? throw new SemanticException("Não foi possível iniciar o gbfam.exe.");
         var port = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var errors = new StringBuilder();
         process.OutputDataReceived += (_, e) =>

@@ -190,7 +190,7 @@
             <Button x:Name="BtnFavorite" Content="Favoritar" ToolTip="Salva ou remove o material atual dos favoritos locais."/>
             <Button x:Name="BtnNewMaterial" Content="Novo material" ToolTip="Cria um material copiando o material atual."/>
             <Button x:Name="BtnPaint" Content="Pintar faces" ToolTip="Aplica o material em outras faces até pressionar Esc."/>
-            <Button x:Name="BtnApply" Content="Aplicar" Style="{StaticResource AccentButton}" ToolTip="Salva as alterações feitas no material atual."/>
+            <Button x:Name="BtnApply" Content="Aplicar" Style="{StaticResource AccentButton}" ToolTip="Salva as alterações feitas no material atual (Ctrl+S)."/>
             <Button x:Name="BtnEditor" Content="Editor nativo" ToolTip="Abre o material no editor nativo do Revit."/>
             <Button x:Name="BtnClose" Content="Fechar" ToolTip="Fecha esta janela sem sair do comando."/>
         </WrapPanel>

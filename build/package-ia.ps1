@@ -24,11 +24,11 @@ foreach ($expected in "Version = `"$ProxyVersion`"", "ExeSha256 = `"$ProxyExeSha
     if (-not $pin.Contains($expected)) { throw "ProxyPin em GatewayHost.cs nao confere com o script ($expected)." }
 }
 
-$versions = foreach ($p in 'GBCotas', 'GBRender') {
+$versions = foreach ($p in 'GBCotas', 'GBRender', 'GBLayout') {
     [xml]$xml = Get-Content (Join-Path $root "src\$p\$p.csproj")
     [string]($xml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
 }
-if (@($versions | Sort-Object -Unique).Count -ne 1) { throw "GB Cotas e GB Render precisam da mesma versao: $($versions -join ', ')" }
+if (@($versions | Sort-Object -Unique).Count -ne 1) { throw "GB Cotas, GB Render e GB Layout precisam da mesma versao: $($versions -join ', ')" }
 $version = $versions[0]
 
 # 1) O CLIProxyAPI original: baixa uma vez, confere o zip, extrai so o executavel e a licenca, confere o executavel.
@@ -71,7 +71,7 @@ Remove-Item (Join-Path $proxyStage 'LICENSE')
 Write-Host "Gateway de IA: CLIProxyAPI $ProxyVersion (SHA-256 conferido)"
 
 # 2) Os add-ins, uma DLL por versao do Revit (o nucleo, o gateway e a parte compartilhada vao compilados dentro).
-foreach ($p in 'GBCotas', 'GBRender') {
+foreach ($p in 'GBCotas', 'GBRender', 'GBLayout') {
     $project = Join-Path $root "src\$p\$p.csproj"
     foreach ($year in $Years) {
         Write-Host "Compilando o $p para o Revit $year..."

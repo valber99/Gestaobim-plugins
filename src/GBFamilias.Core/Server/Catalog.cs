@@ -49,7 +49,7 @@ public sealed class CatalogManifest
         }
         catch (JsonException error)
         {
-            throw new InvalidDataException("manifesto ilegivel: " + error.Message);
+            throw new InvalidDataException("manifesto ilegível: " + error.Message);
         }
     }
 }
@@ -83,7 +83,7 @@ public static class DeltaApplier
 {
     public static void Apply(SqliteConnection connection, byte[] deltaJson)
     {
-        var root = JsonNode.Parse(deltaJson) as JsonObject ?? throw new InvalidDataException("delta ilegivel");
+        var root = JsonNode.Parse(deltaJson) as JsonObject ?? throw new InvalidDataException("delta ilegível");
         var to = root["to"]!.GetValue<int>();
         var expected = root["families_after"]!.GetValue<int>();
 
@@ -128,7 +128,7 @@ public static class DeltaApplier
         }
 
         var count = Convert.ToInt32(Scalar(connection, tx, "SELECT count(*) FROM families"));
-        if (count != expected) throw new InvalidDataException($"delta inconsistente: {count} familias depois de aplicar, esperado {expected}");
+        if (count != expected) throw new InvalidDataException($"delta inconsistente: {count} famílias depois de aplicar, esperado {expected}");
         Exec(connection, tx, "CREATE TABLE IF NOT EXISTS catalog_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
         Exec(connection, tx, "INSERT INTO catalog_meta (key, value) VALUES ('version', $v) ON CONFLICT(key) DO UPDATE SET value = excluded.value", ("$v", to.ToString()));
         tx.Commit();
@@ -200,7 +200,7 @@ public sealed class CatalogSync(ServerApi api, string publicKeyBase64, Version p
         var json = await api.GetCatalogFileAsync("manifest.json", cancel).ConfigureAwait(false);
         var signature = Encoding.ASCII.GetString(await api.GetCatalogFileAsync("manifest.sig", cancel).ConfigureAwait(false));
         if (!CatalogCrypto.VerifyManifest(json, signature, publicKeyBase64))
-            throw new CatalogRejectedException("A assinatura do catalogo NAO confere. Ele foi recusado por seguranca.");
+            throw new CatalogRejectedException("A assinatura do catálogo NÃO confere. Ele foi recusado por segurança.");
         return CatalogManifest.Parse(json);
     }
 
@@ -211,10 +211,10 @@ public sealed class CatalogSync(ServerApi api, string publicKeyBase64, Version p
         var local = LocalVersion(localDbPath);
 
         if (manifest.Version < local)
-            throw new CatalogRejectedException($"O servidor ofereceu o catalogo {manifest.Version}, mais antigo que o instalado ({local}). Recusado.");
+            throw new CatalogRejectedException($"O servidor ofereceu o catálogo {manifest.Version}, mais antigo que o instalado ({local}). Recusado.");
         if (manifest.Version == local) return null;
         if (Version.TryParse(manifest.MinPlugin, out var min) && min > pluginVersion)
-            throw new CatalogRejectedException($"Este catalogo exige o plugin {manifest.MinPlugin} ou mais novo (o seu e {pluginVersion}). Atualize o plugin.");
+            throw new CatalogRejectedException($"Este catálogo exige o plugin {manifest.MinPlugin} ou mais novo (o seu é {pluginVersion}). Atualize o plugin.");
 
         Directory.CreateDirectory(tempDir);
         var chain = local > 0 ? BuildChain(manifest, local) : null;
@@ -245,7 +245,7 @@ public sealed class CatalogSync(ServerApi api, string publicKeyBase64, Version p
     {
         var data = await api.GetCatalogFileAsync(name, cancel).ConfigureAwait(false);
         if (!string.Equals(CatalogCrypto.Sha256Hex(data), sha, StringComparison.OrdinalIgnoreCase))
-            throw new CatalogRejectedException($"O arquivo {name} nao confere com o manifesto assinado (hash diferente). Recusado.");
+            throw new CatalogRejectedException($"O arquivo {name} não confere com o manifesto assinado (hash diferente). Recusado.");
         return data;
     }
 
@@ -266,7 +266,7 @@ public sealed class CatalogSync(ServerApi api, string publicKeyBase64, Version p
         {
             await api.DownloadCatalogFileAsync(manifest.Snapshot.File, gzTmp, cancel).ConfigureAwait(false);
             if (!string.Equals(CatalogCrypto.Sha256HexOfFile(gzTmp), manifest.Snapshot.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new CatalogRejectedException($"O arquivo {manifest.Snapshot.File} nao confere com o manifesto assinado (hash diferente). Recusado.");
+                throw new CatalogRejectedException($"O arquivo {manifest.Snapshot.File} não confere com o manifesto assinado (hash diferente). Recusado.");
 
             await using (var raw = new FileStream(gzTmp, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, useAsync: true))
             await using (var input = new GZipStream(raw, CompressionMode.Decompress))
@@ -343,11 +343,11 @@ public sealed class CatalogSync(ServerApi api, string publicKeyBase64, Version p
             cmd.CommandText = sql;
             return Convert.ToString(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) ?? "";
         }
-        if (One("PRAGMA quick_check") != "ok") throw new CatalogRejectedException("O catalogo baixado esta corrompido.");
+        if (One("PRAGMA quick_check") != "ok") throw new CatalogRejectedException("O catálogo baixado está corrompido.");
         if (One("SELECT count(*) FROM families") != manifest.Families.ToString())
-            throw new CatalogRejectedException("O catalogo baixado nao tem o numero de familias do manifesto.");
+            throw new CatalogRejectedException("O catálogo baixado não tem o número de famílias do manifesto.");
         if (One("SELECT value FROM catalog_meta WHERE key = 'version'") != manifest.Version.ToString())
-            throw new CatalogRejectedException("A versao dentro do catalogo nao e a do manifesto.");
+            throw new CatalogRejectedException("A versão dentro do catálogo não é a do manifesto.");
     }
 
     /// <summary>Troca o banco local pelo preparado. O chamador garante que nenhum leitor esta com o banco aberto.</summary>

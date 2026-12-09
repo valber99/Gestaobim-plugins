@@ -54,6 +54,9 @@ public partial class OrganizeWindow : Window
         BtnApplyRename.Click += (_, _) => OnApplyRename();
         BtnCancel.Click += (_, _) => Cancel();
         BtnClose.Click += (_, _) => Close();
+        Dialogs.ClearOnEscape(Search);
+        // Enter in the rename boxes previews, like the Pré-visualizar button (only while it is enabled).
+        Dialogs.OnEnter(() => { if (BtnPreview.IsEnabled) OnPreview(); }, TxtFind, TxtReplace, TxtPrefix, TxtSuffix);
         _ready = true;
         Dialogs.Attach(this);
         BeginScan();
@@ -62,10 +65,22 @@ public partial class OrganizeWindow : Window
     /// <summary>Mostra o organizador sem bloquear o Revit; se ja esta aberto, so traz para a frente.</summary>
     public static void Show(Document doc)
     {
-        if (_current is { IsLoaded: true })
+        if (_current is { IsLoaded: true } open)
         {
-            _current.Activate();
-            return;
+            if (open.ShowsDocument(doc))
+            {
+                if (open.WindowState == WindowState.Minimized) open.WindowState = WindowState.Normal;
+                open.Activate();
+                return;
+            }
+            // Aberto para outro projeto (ou um que ja foi fechado): a lista velha nao vale para este documento.
+            if (open._busy)
+            {
+                Dialogs.Alert($"O organizador ainda está trabalhando em \"{open.DocumentTitle}\". Espere terminar ou cancele, e tente de novo.", WindowTitle);
+                open.Activate();
+                return;
+            }
+            open.Close();
         }
 
         var window = new OrganizeWindow(doc);
@@ -80,6 +95,21 @@ public partial class OrganizeWindow : Window
 
     // ------------------------------------------------------------------ estado da janela
 
+    private bool ShowsDocument(Document doc)
+    {
+        try { return _doc.IsValidObject && _doc.Equals(doc); }
+        catch (Exception) { return false; }
+    }
+
+    private string DocumentTitle
+    {
+        get
+        {
+            try { return _doc.IsValidObject ? _doc.Title : "projeto fechado"; }
+            catch (Exception) { return "projeto fechado"; }
+        }
+    }
+
     private DuplicateBasis Basis => CmbBasis.SelectedIndex == 1 ? DuplicateBasis.Full : DuplicateBasis.Appearance;
 
     private void Say(string text) => TxtStatus.Text = text;
@@ -90,7 +120,8 @@ public partial class OrganizeWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.Background, action);
     }
 
-    private void Begin(string text)
+    /// <summary>Trava os botoes enquanto o Revit trabalha. So varreduras podem ser canceladas no meio.</summary>
+    private void Begin(string text, bool cancellable = false)
     {
         _busy = true;
         Cursor = Cursors.Wait;
@@ -104,7 +135,7 @@ public partial class OrganizeWindow : Window
         BtnFamilies.IsEnabled = false;
         BtnPreview.IsEnabled = false;
         BtnApplyRename.IsEnabled = false;
-        BtnCancel.IsEnabled = true;
+        BtnCancel.IsEnabled = cancellable;
         Progress.Visibility = System.Windows.Visibility.Visible;
         Progress.IsIndeterminate = true;
         Say(text);
@@ -127,6 +158,7 @@ public partial class OrganizeWindow : Window
         BtnCancel.IsEnabled = false;
         Progress.Visibility = System.Windows.Visibility.Collapsed;
         Progress.IsIndeterminate = false;
+        UpdateEmptyState();
         Say(text);
         if (_afterScan.Length == 0) return;
         Say(_afterScan);
@@ -144,15 +176,17 @@ public partial class OrganizeWindow : Window
 
     private void Fail(Exception error) => Ui(() =>
     {
-        End("falhou");
-        Dialogs.Alert(error.Message, WindowTitle);
+        _afterScan = "";
+        End("A operação falhou.");
+        Dialogs.Alert($"A operação não terminou.\n\n{error.Message}", WindowTitle);
     });
 
     private void Cancel()
     {
         if (_scan is not null) _scan.Canceled = true;
         if (_familyJob is not null) _familyJob.Canceled = true;
-        Say("cancelando...");
+        BtnCancel.IsEnabled = false;
+        Say("Cancelando...");
     }
 
     // ------------------------------------------------------------------ varredura
@@ -170,7 +204,8 @@ public partial class OrganizeWindow : Window
         Rows.ItemsSource = _visible;
         TxtUses.Text = "";
         Summary();
-        Begin("lendo materiais");
+        Begin("Lendo materiais...", cancellable: true);
+        UpdateEmptyState();
         RevitDispatcher.Post(() =>
         {
             OrganizerScan scan;
@@ -195,7 +230,7 @@ public partial class OrganizeWindow : Window
         {
             if (canceled)
             {
-                End("varredura cancelada");
+                End("Varredura cancelada. Clique em Atualizar para ler a lista de novo.");
                 return;
             }
             ShowProgress(done, total, phase);
@@ -211,7 +246,7 @@ public partial class OrganizeWindow : Window
         _orphans = result?.OrphanAssets.ToList() ?? [];
         _warnings = result?.Warnings.ToList() ?? [];
         Regroup();
-        var text = $"{_rows.Count} materiais lidos";
+        var text = $"{_rows.Count} material(is) lido(s)";
         if (_orphans.Count > 0) text += $"  |  {_orphans.Count} aparência(s) sem material";
         if (_warnings.Count > 0) text += $"  |  {_warnings.Count} aviso(s): {_warnings[0]}";
         End(text);
@@ -245,10 +280,25 @@ public partial class OrganizeWindow : Window
                    $"{row.Name} {row.MaterialClass} {row.DuplicateOf}".Contains(text, StringComparison.OrdinalIgnoreCase);
         }).ToList();
         Rows.ItemsSource = _visible;
+        UpdateEmptyState();
         if (selected.Count > 0)
             foreach (var row in _visible.Where(row => selected.Contains(row.Key)))
                 Rows.SelectedItems.Add(row);
         UpdateDetail();
+    }
+
+    /// <summary>Lista vazia diz por que: ainda lendo, projeto sem material ou filtro sem resultado.</summary>
+    private void UpdateEmptyState()
+    {
+        if (_visible.Count > 0)
+        {
+            EmptyState.Visibility = System.Windows.Visibility.Collapsed;
+            return;
+        }
+        EmptyState.Text = _busy && _rows.Count == 0 ? "Lendo os materiais do projeto..."
+            : _rows.Count == 0 ? "Nenhum material encontrado. Clique em Atualizar para ler o projeto de novo."
+            : "Nenhum material corresponde à busca ou ao filtro escolhido.";
+        EmptyState.Visibility = System.Windows.Visibility.Visible;
     }
 
     private List<MaterialRow> Selected() => Rows.SelectedItems.Cast<MaterialRow>().ToList();
@@ -270,7 +320,7 @@ public partial class OrganizeWindow : Window
         var chosen = Selected();
         if (chosen.Count == 0)
         {
-            TxtUses.Text = "";
+            TxtUses.Text = _rows.Count == 0 ? "" : "Selecione um material para ver onde ele é usado.";
             return;
         }
         if (chosen.Count > 1)
@@ -345,7 +395,7 @@ public partial class OrganizeWindow : Window
 
         var groups = _groups.ToList();
         var rows = _rows.ToDictionary(row => row.Key);
-        Begin("trocando referências");
+        Begin("Trocando referências...");
         RevitDispatcher.Post(() =>
         {
             ConsolidateResult result;
@@ -378,7 +428,7 @@ public partial class OrganizeWindow : Window
         if (!Dialogs.Alert(question, WindowTitle, ask: true)) return;
 
         var orphans = _orphans.ToList();
-        Begin("excluindo");
+        Begin("Excluindo...");
         RevitDispatcher.Post(() =>
         {
             DeleteResult result;
@@ -389,12 +439,6 @@ public partial class OrganizeWindow : Window
             _afterScan = message;
             Ui(BeginScan);
         });
-    }
-
-    private static string Field(string? value)
-    {
-        var text = value ?? "";
-        return text.IndexOfAny([';', '"', '\n']) < 0 ? text : '"' + text.Replace("\"", "\"\"") + '"';
     }
 
     private void OnExport()
@@ -411,20 +455,15 @@ public partial class OrganizeWindow : Window
 
         if (_families.Count > 0)
         {
-            text.AppendLine().AppendLine();
-            text.AppendLine("Familias analisadas");
-            text.AppendLine("Nome;Materiais;Sem uso;Quais");
-            foreach (var family in _families)
-            {
-                var names = string.Join(" | ", family.UnusedNames);
-                text.AppendLine($"{Field(family.Name)};{family.Materials};{family.Unused};{Field(names)}");
-            }
+            text.Append("\n\n");
+            text.Append(Report.FamiliesCsv(_families.Select(family =>
+                new FamilyLine(family.Name, family.Materials, family.Unused, family.UnusedNames))));
         }
 
         var dialog = new SaveFileDialog
         {
             Filter = "CSV (*.csv)|*.csv",
-            FileName = "materiais.csv",
+            FileName = CsvFileName(),
             Title = "Salvar relatório",
         };
         if (dialog.ShowDialog(this) != true) return;
@@ -439,6 +478,14 @@ public partial class OrganizeWindow : Window
         }
     }
 
+    /// <summary>"materiais - Projeto.csv", sem caracteres que o Windows recusa em nome de arquivo.</summary>
+    private string CsvFileName()
+    {
+        var title = DocumentTitle;
+        var safe = new string(title.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch).ToArray()).Trim();
+        return safe.Length == 0 ? "materiais.csv" : $"materiais - {safe}.csv";
+    }
+
     // ------------------------------------------------------------------ familias
 
     private void BeginFamilies()
@@ -447,7 +494,7 @@ public partial class OrganizeWindow : Window
         _families = [];
         TxtFamilies.Text = "";
         FamilyPanel.IsExpanded = true;
-        Begin("abrindo famílias");
+        Begin("Abrindo famílias...", cancellable: true);
         RevitDispatcher.Post(() =>
         {
             FamilyScanJob job;
@@ -472,7 +519,7 @@ public partial class OrganizeWindow : Window
         {
             if (canceled)
             {
-                End("análise de famílias cancelada");
+                End("Análise de famílias cancelada.");
                 return;
             }
             ShowProgress(done, total, phase);
@@ -539,9 +586,7 @@ public partial class OrganizeWindow : Window
         List<RenameStep> steps;
         try { steps = Plan(); }
         catch (ArgumentException error) { Dialogs.Alert(error.Message, WindowTitle); return; }
-        var ok = steps.Count(step => step.Status == RenameStatus.Ok);
-        var conflicts = steps.Count(step => step.Status == RenameStatus.Conflict);
-        Say($"{ok} para renomear, {conflicts} em conflito (nome ja existe), {steps.Count - ok - conflicts} sem mudanca.");
+        Say(Renamer.Describe(steps));
     }
 
     private void OnApplyRename()
@@ -556,14 +601,14 @@ public partial class OrganizeWindow : Window
             Say("Nada para renomear. Confira a pré-visualização.");
             return;
         }
-        var conflicts = steps.Count(step => step.Status == RenameStatus.Conflict);
+        var skipped = steps.Count(step => step.Status is RenameStatus.Conflict or RenameStatus.Empty);
         var question = $"Renomear {ready.Count} material(is)?";
-        if (conflicts > 0) question += $"\n{conflicts} em conflito serão ignorados.";
+        if (skipped > 0) question += $"\n{skipped} em conflito ou sem nome ficam como estão.";
         question += "\n\nVocê pode desfazer com Ctrl+Z.";
         if (!Dialogs.Alert(question, WindowTitle, ask: true)) return;
 
         var rows = _rows;
-        Begin("renomeando");
+        Begin("Renomeando...");
         RevitDispatcher.Post(() =>
         {
             int renamed;

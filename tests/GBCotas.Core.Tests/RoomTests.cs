@@ -86,7 +86,7 @@ public class RoomTests
         var merged = RulePlanner.Merge(ai, view, Rules);
 
         Assert.Equal(ai[0], merged[0]);
-        Assert.Equal(merged.Count(c => c.Dir == Dir.X && c.Side == Side.Top && c.Level == Level.External), 1);
+        Assert.Equal(1, merged.Count(c => c.Dir == Dir.X && c.Side == Side.Top && c.Level == Level.External));
         Assert.True(merged.Count > ai.Count);
         Assert.Contains(merged, c => c.Dir == Dir.Y && c.Side == Side.Left && c.Level == Level.External);
     }

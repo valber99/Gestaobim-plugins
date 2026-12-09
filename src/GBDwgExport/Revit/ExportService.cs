@@ -92,13 +92,14 @@ public static class ExportService
             foreach (var (item, fileName) in plan.Files)
             {
                 index++;
-                var label = item.IsSheet ? $"{item.Number} - {item.Name}" : item.Name;
+                var label = item.IsSheet && !string.IsNullOrWhiteSpace(item.Name) ? $"{item.Number} - {item.Name}"
+                    : item.IsSheet ? item.Number : item.Name;
                 progress?.Invoke($"Exportando {index}/{plan.Files.Count}: {label}");
                 try
                 {
                     ExportOne(doc, request, item, workFolder, fileName);
                     var file = Path.Combine(workFolder, fileName + request.Extension);
-                    if (!File.Exists(file)) throw new ExportException("o Revit nao gerou o arquivo");
+                    if (!File.Exists(file)) throw new ExportException("o Revit não gerou o arquivo");
                     exported.Add(new CadcraftBridge.MergeInput(label, file, item.PaperWidthMm, item.PaperHeightMm,
                         item.OriginXMm, item.OriginYMm, item.IsSheet));
                     if (!merging) report.Written.Add(file);
@@ -111,7 +112,9 @@ public static class ExportService
 
             if (merging && exported.Count > 0)
             {
-                progress?.Invoke(request.Items.Any(item => item.IsSheet) ? "Juntando as folhas num so desenho..." : "Juntando as vistas num so desenho...");
+                progress?.Invoke(request.Items.Any(item => item.IsSheet)
+                    ? "Juntando as folhas num só desenho (pode levar alguns minutos)..."
+                    : "Juntando as vistas num só desenho (pode levar alguns minutos)...");
                 try
                 {
                     var merge = CadcraftBridge.Merge(exported,
@@ -123,23 +126,15 @@ public static class ExportService
                     report.Written.Add(merge.File);
                     CopyImages(workFolder, request.Folder, report);
                 }
-                catch (BridgeException error)
+                catch (Exception error) when (error is not OutOfMemoryException)
                 {
-                    report.Failures.Add(error.Message);
+                    // Not only BridgeException: a merged file left open in AutoCAD (IOException), a tool that cannot
+                    // start or prints something unexpected must not lose the files Revit already exported.
+                    report.Failures.Add(error is BridgeException ? error.Message : $"A mesclagem falhou: {error.Message}");
                 }
 
                 // When the merge failed the individual files are all the user has, so they are kept instead of discarded.
-                if (report.MergedFile is null)
-                {
-                    report.Failures.Add($"Os arquivos individuais exportados pelo Revit foram guardados em: {plan.IndividualFolder}");
-                    Directory.CreateDirectory(plan.IndividualFolder);
-                    foreach (var input in exported)
-                    {
-                        var target = Path.Combine(plan.IndividualFolder, Path.GetFileName(input.File));
-                        File.Copy(input.File, target, overwrite: true);
-                        report.Written.Add(target);
-                    }
-                }
+                if (report.MergedFile is null) KeepIndividualFiles(exported, plan.IndividualFolder, report);
             }
         }
         finally
@@ -152,6 +147,37 @@ public static class ExportService
 
         report.Elapsed = DateTime.Now - started;
         return report;
+    }
+
+    /// <summary>Copies what Revit exported to <paramref name="folder"/>; a file that cannot be copied is reported, not thrown.</summary>
+    private static void KeepIndividualFiles(IReadOnlyList<CadcraftBridge.MergeInput> exported, string folder, ExportReport report)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            report.Failures.Add($"Não foi possível criar a pasta {folder}: {error.Message}");
+            return;
+        }
+
+        var kept = 0;
+        foreach (var input in exported)
+        {
+            var target = Path.Combine(folder, Path.GetFileName(input.File));
+            try
+            {
+                File.Copy(input.File, target, overwrite: true);
+                report.Written.Add(target);
+                kept++;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                report.Failures.Add($"{Path.GetFileName(input.File)}: {error.Message}");
+            }
+        }
+        if (kept > 0) report.Failures.Add($"Os arquivos individuais exportados pelo Revit foram guardados em: {folder}");
     }
 
     private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"];
@@ -193,7 +219,7 @@ public static class ExportService
             try { File.Move(target, backup, overwrite: true); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                throw new ExportException($"nao foi possivel substituir {Path.GetFileName(target)}: {error.Message}");
+                throw new ExportException($"não foi possível substituir {Path.GetFileName(target)} (está aberto em outro programa?): {error.Message}");
             }
         }
 
@@ -203,7 +229,7 @@ public static class ExportService
             var ok = request.Dxf
                 ? doc.Export(folder, fileName, views, DxfOptions(doc, request.RevitSetup))
                 : doc.Export(folder, fileName, views, DwgOptions(doc, request.RevitSetup, merged: request.Mode != OutputMode.SeparateFiles));
-            if (!ok) throw new ExportException("o Revit recusou a exportacao");
+            if (!ok) throw new ExportException("o Revit recusou a exportação");
             try { if (File.Exists(backup)) File.Delete(backup); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         catch

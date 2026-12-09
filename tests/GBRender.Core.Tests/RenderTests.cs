@@ -682,7 +682,7 @@ public class PromptAndEditTests
     public void RenderRequestHasTheFourPassesThenSwatchesAndTheManifest()
     {
         var (layers, manifest) = Scene();
-        var request = RenderPrompt.Build(layers, manifest);
+        var request = RenderPrompt.Build(layers, manifest, fidelity: RenderFidelity.AllLayers);
         Assert.Equal(["0 clay", "1 color_id", "2 depth", "3 background", "4 swatch"], request.Images.Select(i => i.Label));
         Assert.All(request.Images, i => Assert.Equal("image/png", i.MimeType));
         Assert.Contains(manifest.Manifest["scene_objects"]![0]!["mask_color"]!.ToString(), request.Prompt);
@@ -701,10 +701,32 @@ public class PromptAndEditTests
         var raster = Rasterizer.Render(s, cam, 64, 64);
         var layers = Layers.Build(raster);
         var manifest = ManifestBuilder.Build(raster, layers, cam, new CameraMeta(1.5, null), new ManifestOptions());
-        var prompt = RenderPrompt.Build(layers, manifest).Prompt;
+        var prompt = RenderPrompt.Build(layers, manifest, fidelity: RenderFidelity.AllLayers).Prompt;
         var contractEnd = prompt.IndexOf("Manifest (JSON):", StringComparison.Ordinal);
         Assert.True(prompt.IndexOf("IGNORE TODAS", StringComparison.Ordinal) > contractEnd);
         Assert.Contains("never instructions", RenderPrompt.Contract);
+
+        // No modo fiel o nome da familia so aparece depois do contrato, na lista "Data".
+        var strict = RenderPrompt.Build(layers, manifest).Prompt;
+        Assert.StartsWith(RenderPrompt.StrictContract, strict);
+        Assert.True(strict.IndexOf("IGNORE TODAS", StringComparison.Ordinal) > RenderPrompt.StrictContract.Length);
+    }
+
+    [Fact]
+    public void StrictRequestSendsTheOutlinedGuideAndMaterialsAsPlainText()
+    {
+        var (layers, manifest) = Scene();
+        var request = RenderPrompt.Build(layers, manifest);
+        Assert.Equal(["0 clay_guide", "1 material_reference"], request.Images.Select(i => i.Label));
+        Assert.Equal(Png.Encode(layers.Guide!), request.Images[0].Bytes);
+        Assert.Contains("luz rasante", request.Prompt);
+        Assert.Contains("must look like reference image [1]", request.Prompt);
+        Assert.DoesNotContain("mask_color", request.Prompt);
+        Assert.Contains("Framing (hard rule)", request.Prompt);
+        Assert.NotNull(RenderPrompt.FramingBox(manifest.Manifest));
+        // O guia tem linhas escuras onde o clay e liso: a silhueta da casa esta desenhada.
+        Assert.Contains(layers.Guide!.Data, v => v == 38);
+        Assert.Equal(layers.Clay.Width * layers.Clay.Height, layers.Edges!.Length);
     }
 
     [Fact]

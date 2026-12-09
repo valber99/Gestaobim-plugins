@@ -61,8 +61,9 @@ public static class ServerFlows
         // So uma janela visivel pode ser dona (o WPF recusa uma que nunca foi exibida); senao, a janela do Revit.
         if (owner is { IsVisible: true }) window.Owner = owner; else Dialogs.Attach(window);
 
+        var finished = false;
         cancel.Click += (_, _) => cts.Cancel();
-        window.Closing += (_, _) => cts.Cancel();
+        window.Closing += (_, _) => { if (!finished) cts.Cancel(); };
         var progress = new Progress<string>(m => text.Text = m);
         window.Loaded += async (_, _) =>
         {
@@ -76,11 +77,14 @@ public static class ServerFlows
             }
             finally
             {
+                finished = true;
                 if (window.IsVisible) window.Close();
             }
         };
         window.ShowDialog();
-        return failure;
+        // "Cancelar" (IsCancel) e o X fecham a janela na hora, antes de o trabalho terminar: sem isto a funcao
+        // devolvia null ("deu certo") e o login cancelado era tratado como feito.
+        return finished ? failure : failure ?? new OperationCanceledException();
     }
 
     /// <summary>Abre o navegador para o login e espera. True se entrou.</summary>

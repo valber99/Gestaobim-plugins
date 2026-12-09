@@ -35,6 +35,32 @@ public static class Dialogs
         return !ask || result == FormsDialogResult.Yes;
     }
 
+    /// <summary>
+    /// Esc in a search box with text clears the search instead of closing the window (the Fechar button is
+    /// IsCancel). With the box already empty, Esc keeps closing the window as before.
+    /// </summary>
+    public static void ClearOnEscape(TextBox box)
+    {
+        box.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != System.Windows.Input.Key.Escape || box.Text.Length == 0) return;
+            box.Clear();
+            e.Handled = true;
+        };
+    }
+
+    /// <summary>Enter in any of the boxes runs <paramref name="action"/> (e.g. Pré-visualizar), like clicking the button.</summary>
+    public static void OnEnter(Action action, params TextBox[] boxes)
+    {
+        foreach (var box in boxes)
+            box.KeyDown += (_, e) =>
+            {
+                if (e.Key != System.Windows.Input.Key.Enter) return;
+                action();
+                e.Handled = true;
+            };
+    }
+
     public static void Attach(Window window)
     {
         try
@@ -125,14 +151,32 @@ public static class Dialogs
     public static IReadOnlyList<string> SelectFromList(IReadOnlyList<string> items, string title, bool multiple, string buttonName)
     {
         var filter = new TextBox { MinHeight = 32, Padding = new Thickness(8, 5, 8, 5), VerticalContentAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 8), ToolTip = "Digite para filtrar a lista" };
+        System.Windows.Automation.AutomationProperties.SetName(filter, "Filtrar a lista");
         var list = new ListBox { Height = 360, MinWidth = 620, SelectionMode = multiple ? SelectionMode.Extended : SelectionMode.Single };
+        System.Windows.Automation.AutomationProperties.SetName(list, title);
+        var counter = new TextBlock { Foreground = Visuals.ToBrush("#536971"), Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
         var body = new StackPanel();
         body.Children.Add(filter);
         body.Children.Add(list);
+        body.Children.Add(counter);
         var window = Build(title, "", body, buttonName, out var ok);
 
         var chosen = new HashSet<string>();
         var refreshing = false;
+        var shownCount = items.Count;
+
+        void UpdateState()
+        {
+            ok.IsEnabled = chosen.Count > 0;
+            var text = shownCount == items.Count
+                ? $"{items.Count} item(ns)"
+                : shownCount == 0 ? "Nenhum item corresponde ao filtro" : $"{shownCount} de {items.Count} item(ns)";
+            if (multiple)
+                text += chosen.Count > 0 ? $"  |  {chosen.Count} selecionado(s). Ctrl ou Shift + clique seleciona vários." : "  |  Ctrl ou Shift + clique seleciona vários.";
+            else if (chosen.Count == 0)
+                text += "  |  Selecione um item (duplo clique confirma).";
+            counter.Text = text;
+        }
 
         void Show(IEnumerable<string> visible)
         {
@@ -140,14 +184,24 @@ public static class Dialogs
             try
             {
                 var shown = visible.ToList();
+                shownCount = shown.Count;
                 list.ItemsSource = shown;
-                foreach (var item in shown.Where(chosen.Contains))
-                    list.SelectedItems.Add(item);
+                // SelectedItems only accepts additions in a multiple-selection list; a single list takes SelectedItem.
+                if (multiple)
+                {
+                    foreach (var item in shown.Where(chosen.Contains))
+                        list.SelectedItems.Add(item);
+                }
+                else
+                {
+                    list.SelectedItem = shown.FirstOrDefault(chosen.Contains);
+                }
             }
             finally
             {
                 refreshing = false;
             }
+            UpdateState();
         }
 
         filter.TextChanged += (_, _) =>
@@ -158,14 +212,20 @@ public static class Dialogs
         list.SelectionChanged += (_, args) =>
         {
             if (refreshing) return;
+            // A single list holds one choice, even when the previous one is hidden by the filter.
+            if (!multiple && args.AddedItems.Count > 0) chosen.Clear();
             foreach (string item in args.RemovedItems) chosen.Remove(item);
             foreach (string item in args.AddedItems) chosen.Add(item);
+            UpdateState();
         };
         list.MouseDoubleClick += (_, _) =>
         {
             if (!multiple && chosen.Count > 0) window.DialogResult = true;
         };
-        ok.Click += (_, _) => window.DialogResult = true;
+        ok.Click += (_, _) =>
+        {
+            if (chosen.Count > 0) window.DialogResult = true;
+        };
         Show(items);
         filter.Loaded += (_, _) => filter.Focus();
         return window.ShowDialog() == true ? items.Where(chosen.Contains).ToList() : [];

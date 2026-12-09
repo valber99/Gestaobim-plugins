@@ -186,6 +186,7 @@
                                 <TextBlock Text="✓ baixada" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
                             </Border>
                             <Button Style="{StaticResource StarButton}" Content="{Binding StarText}" Tag="{Binding}"
+                                    ToolTip="{Binding StarToolTip}" AutomationProperties.Name="{Binding StarToolTip}"
                                     Click="OnStarClick" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="3"/>
                         </Grid>
                     </Border>
@@ -206,6 +207,7 @@
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -216,9 +218,10 @@
                 <Button x:Name="SettingsButton" Style="{StaticResource HeaderButton}" DockPanel.Dock="Right" Content="Configurações" Margin="8,0,0,0" Click="OnSettings"/>
                 <Button x:Name="SyncButton" Style="{StaticResource HeaderButton}" DockPanel.Dock="Right" Content="Atualizar catálogo" Margin="8,0,0,0" Click="OnSync" Visibility="Collapsed"
                         ToolTip="Procura no servidor um catálogo novo (famílias, previews e dados de busca)"/>
-                <Button x:Name="ClearButton" Style="{StaticResource HeaderButton}" DockPanel.Dock="Right" Content="Limpar filtros" Margin="8,0,0,0" Click="OnClearFilters"/>
+                <Button x:Name="ClearButton" Style="{StaticResource HeaderButton}" DockPanel.Dock="Right" Content="Limpar filtros" Margin="8,0,0,0" Click="OnClearFilters"
+                        ToolTip="Desmarca todos os filtros, limpa a busca e volta para &quot;Todas as famílias&quot;"/>
                 <ComboBox x:Name="SortBox" DockPanel.Dock="Right" Width="128" Margin="8,0,0,0" VerticalContentAlignment="Center" Padding="8,5"
-                          SelectionChanged="OnSortChanged" ToolTip="Ordem dos resultados">
+                          SelectionChanged="OnSortChanged" ToolTip="Ordem dos resultados" AutomationProperties.Name="Ordem dos resultados">
                     <ComboBoxItem Content="Relevância" IsSelected="True"/>
                     <ComboBoxItem Content="Nome"/>
                     <ComboBoxItem Content="Categoria"/>
@@ -228,7 +231,7 @@
                     <StackPanel Orientation="Horizontal">
                         <TextBlock x:Name="ImageChipText" VerticalAlignment="Center" Foreground="#FF1E3A8A" MaxWidth="200" TextTrimming="CharacterEllipsis"/>
                         <Button Content="✕" MinWidth="0" Padding="6,0" Margin="6,0,0,0" BorderThickness="0" Background="Transparent" Foreground="#FF1E3A8A"
-                                Click="OnClearImage" ToolTip="Remover a busca por imagem"/>
+                                Click="OnClearImage" ToolTip="Remover a busca por imagem" AutomationProperties.Name="Remover a busca por imagem"/>
                     </StackPanel>
                 </Border>
                 <Button x:Name="ImageButton" Style="{StaticResource HeaderButton}" DockPanel.Dock="Right" Content="Buscar por imagem…" Margin="8,0,0,0" Click="OnPickImage"
@@ -239,7 +242,9 @@
                 <Border Background="White" CornerRadius="6" Padding="8,0">
                     <Grid>
                         <TextBox x:Name="SearchBox" BorderThickness="0" Background="Transparent" Padding="2,7" FontSize="14"
-                                 VerticalContentAlignment="Center" TextChanged="OnSearchChanged" KeyDown="OnSearchKeyDown"/>
+                                 VerticalContentAlignment="Center" TextChanged="OnSearchChanged" KeyDown="OnSearchKeyDown"
+                                 AutomationProperties.Name="Buscar famílias"
+                                 ToolTip="Digite nome, material, cor, ambiente ou tipo. Enter busca na hora; Esc limpa; ↓ vai para os resultados; Ctrl+F volta para cá."/>
                         <TextBlock x:Name="SearchHint" Text="Buscar famílias: nome, material, cor, ambiente…" Foreground="#FF94A3B8"
                                    Margin="4,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False" FontSize="13.5"/>
                     </Grid>
@@ -247,8 +252,21 @@
             </DockPanel>
         </Border>
 
+        <!-- Aviso (pasta inacessivel etc.): fica ate ser fechado -->
+        <Border x:Name="NoticeBar" Grid.Row="1" Visibility="Collapsed" Background="#FFFEF3C7" BorderBrush="#FFF59E0B"
+                BorderThickness="0,0,0,1" Padding="14,7">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="✕" MinWidth="0" Padding="8,2" Margin="8,0,0,0" BorderThickness="0"
+                        Background="Transparent" Foreground="#FF92400E" Click="OnCloseNotice"
+                        ToolTip="Fechar o aviso" AutomationProperties.Name="Fechar o aviso"/>
+                <Button DockPanel.Dock="Right" Content="Configurações" MinWidth="0" Padding="10,3" FontSize="12" Margin="8,0,0,0"
+                        Click="OnSettings"/>
+                <TextBlock x:Name="NoticeText" Foreground="#FF92400E" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5"/>
+            </DockPanel>
+        </Border>
+
         <!-- Conteudo 3 colunas -->
-        <Grid Grid.Row="1" Margin="12,12,12,10">
+        <Grid Grid.Row="2" Margin="12,12,12,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="244"/>
                 <ColumnDefinition Width="10"/>
@@ -307,7 +325,8 @@
                         <ListBox x:Name="ResultsList" BorderThickness="0" Background="Transparent" SelectionMode="Single"
                                  ItemTemplate="{StaticResource CardTemplate}" ItemContainerStyle="{StaticResource CardItemStyle}"
                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.CanContentScroll="False"
-                                 SelectionChanged="OnSelectionChanged" MouseDoubleClick="OnResultDoubleClick" SizeChanged="OnResultsSizeChanged">
+                                 SelectionChanged="OnSelectionChanged" MouseDoubleClick="OnResultDoubleClick" SizeChanged="OnResultsSizeChanged"
+                                 KeyDown="OnResultsKeyDown" AutomationProperties.Name="Resultados da busca">
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <WrapPanel IsItemsHost="True" Loaded="OnCardsWrapLoaded"/>
@@ -315,7 +334,8 @@
                             </ListBox.ItemsPanel>
                         </ListBox>
                         <TextBlock x:Name="EmptyText" Text="Nenhuma família encontrada." Foreground="#FF64748B" FontSize="15"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"
+                                   TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460" Margin="24" LineHeight="22"/>
                     </Grid>
                 </Border>
             </DockPanel>
@@ -330,7 +350,8 @@
                         <Border DockPanel.Dock="Bottom" Background="#FFF8FAFC" BorderBrush="#FFE2E8F0" BorderThickness="0,1,0,0"
                                 CornerRadius="0,0,8,8" Padding="14,12">
                             <StackPanel>
-                                <Button x:Name="InsertButton" Style="{StaticResource PrimaryButton}" Content="Inserir no projeto" Click="OnInsert"/>
+                                <Button x:Name="InsertButton" Style="{StaticResource PrimaryButton}" Content="Inserir no projeto" Click="OnInsert"
+                                        ToolTip="Carrega a família no projeto e inicia o posicionamento (também: dois cliques ou Enter no cartão)"/>
                                 <Grid Margin="0,8,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -338,7 +359,8 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <Button x:Name="FavoriteButton" Content="☆ Favoritar" Click="OnFavoriteClick" FontSize="12"/>
-                                    <Button x:Name="CollectionButton" Grid.Column="2" Content="Coleção ▾" Click="OnCollectionMenu" FontSize="12"/>
+                                    <Button x:Name="CollectionButton" Grid.Column="2" Content="Coleção ▾" Click="OnCollectionMenu" FontSize="12"
+                                            ToolTip="Põe ou tira a família de uma coleção"/>
                                 </Grid>
                                 <Grid Margin="0,6,0,0">
                                     <Grid.ColumnDefinitions>
@@ -348,7 +370,8 @@
                                     </Grid.ColumnDefinitions>
                                     <Button x:Name="SimilarButton" Content="Ver parecidas" Click="OnSimilar" FontSize="12"
                                             ToolTip="Acha famílias com aparência parecida usando a busca por IA"/>
-                                    <Button x:Name="FolderButton" Grid.Column="2" Content="Abrir pasta" Click="OnOpenFolder" FontSize="12"/>
+                                    <Button x:Name="FolderButton" Grid.Column="2" Content="Abrir pasta" Click="OnOpenFolder" FontSize="12"
+                                            ToolTip="Mostra o arquivo da família no Explorador de Arquivos"/>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -377,7 +400,7 @@
         </Grid>
 
         <!-- Barra de status -->
-        <Border Grid.Row="2" Background="White" BorderBrush="#FFE2E8F0" BorderThickness="0,1,0,0" Padding="14,7">
+        <Border Grid.Row="3" Background="White" BorderBrush="#FFE2E8F0" BorderThickness="0,1,0,0" Padding="14,7">
             <DockPanel>
                 <Button x:Name="AccountButton" DockPanel.Dock="Right" Content="Entrar" Margin="8,0,0,0" MinWidth="0" Padding="10,3" FontSize="12"
                         Click="OnAccount" Visibility="Collapsed"/>

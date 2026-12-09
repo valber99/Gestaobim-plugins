@@ -60,7 +60,15 @@ public sealed class UpdateState
 {
     public DateTime LastCheckUtc { get; set; } = DateTime.MinValue;
 
-    public bool Due(DateTime nowUtc) => nowUtc - LastCheckUtc >= UpdateRules.CheckInterval;
+    /// <summary>
+    /// A day has passed since the last check. A last check in the future (the clock was set back, or the file came from
+    /// another machine) also counts as due, otherwise the plugin would stop checking until that date.
+    /// </summary>
+    public bool Due(DateTime nowUtc)
+    {
+        var elapsed = nowUtc - LastCheckUtc;
+        return elapsed >= UpdateRules.CheckInterval || elapsed < TimeSpan.Zero;
+    }
 
     private static string FilePath => Path.Combine(DwgPaths.Home, "update-check.json");
 

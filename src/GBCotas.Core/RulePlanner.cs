@@ -13,6 +13,7 @@ public static class RulePlanner
     public static IReadOnlyList<Chain> Plan(ViewSummary view, RuleProfile rules)
     {
         var chains = new List<Chain>();
+        var minMm = MinSegmentMm(view, rules);
         foreach (var side in rules.FullSides.Concat(rules.ExternalOnlySides).Distinct())
         {
             var full = rules.FullSides.Contains(side);
@@ -29,14 +30,14 @@ public static class RulePlanner
 
             var openings = facade.Where(r => r.Kind == RefKind.Opening).ToList();
             if (openings.Count > 0)
-                AddChain(chains, side, Level.Internal, Distinct(new[] { first, last }.Concat(openings)), null);
+                AddChain(chains, side, Level.Internal, Distinct(new[] { first, last }.Concat(openings), minMm), null);
 
             var middle = facade.Where(r => r.Kind == RefKind.Axis
                                            || r.Kind == RefKind.InteriorFace
                                            || r.Kind == RefKind.Column
                                            || (rules.UseWallCore && r.Kind == RefKind.WallCore)).ToList();
             if (middle.Count > 0)
-                AddChain(chains, side, Level.Intermediate, Distinct(OnePerWall(new[] { first, last }.Concat(middle), side, view.Building)), null);
+                AddChain(chains, side, Level.Intermediate, Distinct(OnePerWall(new[] { first, last }.Concat(middle), side, view.Building), minMm), null);
         }
         return chains;
     }
@@ -48,7 +49,7 @@ public static class RulePlanner
     public static IReadOnlyList<Chain> Merge(IReadOnlyList<Chain> ai, ViewSummary view, RuleProfile rules)
     {
         var slots = new HashSet<(Dir, Side, Level)>(ai.Where(c => !c.IsRoom).Select(c => (c.Dir, c.Side, c.Level)));
-        var result = ai.ToList();
+        var result = ai.Select(c => Thin(c, view, rules)).ToList();
         foreach (var chain in Plan(view, rules))
             if (slots.Add((chain.Dir, chain.Side, chain.Level))) result.Add(chain);
         return result;
@@ -78,15 +79,21 @@ public static class RulePlanner
     public static IReadOnlyList<RoomRef> MatchRooms(ViewSummary view, string? request)
     {
         var text = Text.Normalize(request);
-        if (text.Length == 0) return [];
+        // "padrao do escritorio" fala do perfil de regras, nao de um ambiente chamado Escritorio (o pedido padrao da janela tem a frase).
+        foreach (var phrase in OfficePhrases) text = text.Replace(phrase, " ", StringComparison.Ordinal);
+        var tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0) return [];
         return view.AllRooms.Where(room =>
         {
-            // Qualquer palavra do nome serve (o pedido pode dizer "banheiros" e o ambiente se chamar "Banheiro Social").
+            // Qualquer palavra do nome serve (o pedido pode dizer "banheiros" e o ambiente se chamar "Banheiro Social"). A palavra tem
+            // de ser inteira, no singular ou no plural: "sala" casa com "salas", mas nao com "antesala" nem "salada".
             var words = Text.Normalize(room.Name).Split(' ', StringSplitOptions.RemoveEmptyEntries)
                 .Where(w => w.Length >= 4).ToList();
-            return words.Any(w => text.Contains(w, StringComparison.Ordinal));
+            return words.Any(w => tokens.Any(t => t == w || t == w + "s" || t == w + "es"));
         }).ToList();
     }
+
+    private static readonly string[] OfficePhrases = ["padrao do escritorio", "regras do escritorio", "perfil do escritorio"];
 
     /// <summary>A referencia encosta na faixa da fachada deste lado?</summary>
     public static bool TouchesFacade(RefPoint point, Side side, Box building, double band) => side switch
@@ -133,12 +140,37 @@ public static class RulePlanner
         return last.Pos - first.Pos < PlanValidator.MinSpacingMm ? null : (first, last);
     }
 
-    /// <summary>Tira referencias na mesma posicao (uma porta encostada no canto repete a face da parede), mantendo a de maior prioridade.</summary>
-    private static List<RefPoint> Distinct(IEnumerable<RefPoint> refs)
+    /// <summary>Menor trecho legivel, em mm do modelo, na escala da vista (nunca abaixo do minimo do validador).</summary>
+    public static double MinSegmentMm(ViewSummary view, RuleProfile rules)
+        => Math.Max(PlanValidator.MinSpacingMm, rules.MinSegmentPaperMm * Math.Max(1, view.Scale));
+
+    /// <summary>
+    /// Tira da cadeia as referencias que dariam trechos menores que o legivel. As pontas ficam; no meio, a de maior prioridade
+    /// (face externa, nucleo, eixo, pilar, face interna, abertura) ganha. Cadeia com referencia desconhecida fica como veio (o validador
+    /// explica o erro).
+    /// </summary>
+    public static Chain Thin(Chain chain, ViewSummary view, RuleProfile rules)
+    {
+        var refs = chain.RefIds.Select(view.Find).ToList();
+        if (refs.Count <= 2 || refs.Any(r => r is null)) return chain;
+        var points = refs.Select(r => r!).ToList();
+        var first = points.MinBy(r => r.Pos)!;
+        var last = points.MaxBy(r => r.Pos)!;
+        var kept = Distinct(new[] { first, last }.Concat(points), MinSegmentMm(view, rules), first, last);
+        return kept.Count == points.Count ? chain : chain with { RefIds = kept.Select(r => r.Id).ToList() };
+    }
+
+    /// <summary>
+    /// Tira referencias proximas demais (uma porta encostada no canto repete a face da parede; 3 mm de reboco entre duas faces),
+    /// mantendo a de maior prioridade. <paramref name="keepFirst"/> e <paramref name="keepLast"/> (as pontas da cadeia) entram sempre.
+    /// </summary>
+    private static List<RefPoint> Distinct(IEnumerable<RefPoint> refs, double minMm = PlanValidator.MinSpacingMm, RefPoint? keepFirst = null, RefPoint? keepLast = null)
     {
         var result = new List<RefPoint>();
+        foreach (var end in new[] { keepFirst, keepLast })
+            if (end is not null && result.All(o => o.Id != end.Id)) result.Add(end);
         foreach (var r in refs.OrderBy(r => Priority(r.Kind)).ThenBy(r => r.Id, StringComparer.Ordinal))
-            if (result.All(o => Math.Abs(o.Pos - r.Pos) >= PlanValidator.MinSpacingMm)) result.Add(r);
+            if (result.All(o => Math.Abs(o.Pos - r.Pos) >= minMm)) result.Add(r);
         return result.OrderBy(r => r.Pos).ToList();
     }
 

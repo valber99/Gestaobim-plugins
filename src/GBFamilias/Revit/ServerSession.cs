@@ -145,9 +145,18 @@ public sealed class ServerSession
         {
             return new SyncResult(SyncOutcome.Failed, "Cancelado.");
         }
-        catch (Exception error) when (error is CatalogRejectedException or InvalidDataException or NotAuthorizedException or IOException
-                                          or Microsoft.Data.Sqlite.SqliteException or UnauthorizedAccessException)
+        catch (FamilyNotOnServerException)
         {
+            // 404 no manifesto: o servidor ainda nao publicou um catalogo (a mensagem padrao fala de "familia").
+            return new SyncResult(SyncOutcome.Failed, "O servidor ainda não publicou um catálogo para atualizar.");
+        }
+        catch (RateLimitedException error)
+        {
+            return new SyncResult(SyncOutcome.Offline, ServerMessages.Describe(error));
+        }
+        catch (Exception error)
+        {
+            // Prometido "nunca lanca": a verificacao roda em segundo plano e uma excecao aqui se perderia sem aviso.
             return new SyncResult(SyncOutcome.Failed, ServerMessages.Describe(error));
         }
     }

@@ -50,7 +50,16 @@ public sealed class RoutedAiGateway : IAiGateway, IDisposable
         throw new AiException(
             "O gateway de IA não está de pé"
             + (_gatewayFailure is null ? "." : ": " + _gatewayFailure.Message)
-            + "\n\nA geração de imagens pela sua conta Higgsfield continua funcionando. Para planejar cotas, abra \"Configurar IA\" e conecte uma conta ou informe uma chave de API.");
+            + "\n\nA geração de imagens pela sua conta Higgsfield continua funcionando. Para planejar cotas ou gerar estudos de layout, abra \"Configurar IA\" e conecte uma conta ou informe uma chave de API.");
+    }
+
+    public async Task<string> ChatMessagesAsync(string model, IReadOnlyList<ChatMessage> messages, double temperature = 0.2, CancellationToken cancel = default)
+    {
+        if (_gateway is not null) return await _gateway.ChatMessagesAsync(model, messages, temperature, cancel).ConfigureAwait(false);
+        throw new AiException(
+            "O gateway de IA não está de pé"
+            + (_gatewayFailure is null ? "." : ": " + _gatewayFailure.Message)
+            + "\n\nAbra \"Configurar IA\" e conecte uma conta ou informe uma chave de API.");
     }
 
     public async Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default)

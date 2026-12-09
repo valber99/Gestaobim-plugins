@@ -83,6 +83,16 @@ public sealed class RenderReport
     public string? EditedObject { get; set; }
     public double? ChangedInsideMask { get; set; }
     public double? ChangedOutsideMask { get; set; }
+    /// <summary>Quanto o modelo mudou fora da mascara antes da composicao (o que o usuario veria sem ela).</summary>
+    public double? ModelChangedOutsideMask { get; set; }
+    /// <summary>A edicao foi composta sobre o render anterior pela mascara (fora dela a imagem e a original).</summary>
+    public bool? Composited { get; set; }
+
+    /// <summary>strict (so o guia com contornos) ou all_layers (as quatro camadas e o manifesto).</summary>
+    public string? Fidelity { get; set; }
+
+    /// <summary>0 a 1: quanto as bordas do render caem sobre os contornos do modelo (ver GeometryCheck).</summary>
+    public double? GeometryScore { get; set; }
     public string StartedUtc { get; set; } = DateTime.UtcNow.ToString("o");
 
     public string ToJson(params string?[] secrets)

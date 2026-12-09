@@ -26,7 +26,7 @@ public static class GatewayConfig
         ["codex"] = "codex",
     };
 
-    public static string Build(int port, string clientToken, string managementKey, string authDir, IEnumerable<ProviderKey>? keys = null)
+    public static string Build(int port, string clientToken, string managementKey, string authDir, IEnumerable<ProviderKey>? keys = null, string? catalogPath = null)
     {
         if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port));
         if (clientToken.Length < 16) throw new ArgumentException("O token do cliente e curto demais.", nameof(clientToken));
@@ -35,6 +35,11 @@ public static class GatewayConfig
         var sb = new StringBuilder();
         sb.AppendLine("# Gerado pelo Gestao BIM a cada inicio. Nao edite: o plugin recusa subir se algo aqui divergir.");
         sb.AppendLine("config-version: 8");
+        if (!string.IsNullOrWhiteSpace(catalogPath))
+        {
+            sb.AppendLine("models:");
+            sb.AppendLine($"  catalog: {Quote(catalogPath.Replace('\\', '/'))}");
+        }
         sb.AppendLine("server:");
         sb.AppendLine("  host: \"127.0.0.1\"");
         sb.AppendLine($"  port: {port.ToString(CultureInfo.InvariantCulture)}");
@@ -84,7 +89,7 @@ public static class GatewayConfig
     }
 
     /// <summary>Confere o texto de um config.yaml. Devolve as divergencias (vazio = seguro).</summary>
-    public static IReadOnlyList<string> Verify(string yaml, int expectedPort, string expectedClientToken, string expectedAuthDir)
+    public static IReadOnlyList<string> Verify(string yaml, int expectedPort, string expectedClientToken, string expectedAuthDir, string? expectedCatalogPath = null)
     {
         var problems = new List<string>();
         var map = MiniYaml.Flatten(yaml);
@@ -113,6 +118,9 @@ public static class GatewayConfig
         Expect("observability.usage.usage-statistics-enabled", "false");
         Expect("observability.pprof.enable", "false");
         Expect("plugins.enabled", "false");
+        // A lista de modelos so pode ser o arquivo local que o plugin gravou: nunca uma URL nem outro arquivo.
+        if (!string.IsNullOrWhiteSpace(expectedCatalogPath)) Expect("models.catalog", expectedCatalogPath.Replace('\\', '/'));
+        else if (map.Keys.Any(k => k.StartsWith("models.", StringComparison.Ordinal))) problems.Add("models: catalogo de modelos nao esperado");
         if (!map.TryGetValue("management.secret-key", out var secret) || secret.Length < 16)
             problems.Add("management.secret-key: ausente ou curta (a API de gerenciamento ficaria desligada ou fraca)");
         if (map.Keys.Any(k => k.StartsWith("server.tls", StringComparison.Ordinal))) problems.Add("server.tls nao e usado no gateway local");

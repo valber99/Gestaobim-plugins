@@ -62,12 +62,39 @@ public static class Settings
 
     public static string ConfiguredLibraryDirectory => Read()[LibraryDirKey]?.GetValue<string>() ?? "";
 
+    /// <summary>
+    /// Saves the library folder, keeping any other key the file already has. A file that exists but cannot be read
+    /// as JSON is never overwritten: <see cref="StoreException"/> is thrown and the file stays as it was.
+    /// </summary>
     public static void SaveLibraryDirectory(string directory)
     {
-        var data = Read();
-        data[LibraryDirKey] = directory;
-        Directory.CreateDirectory(Path.GetDirectoryName(StoragePaths.SettingsFile)!);
-        File.WriteAllText(StoragePaths.SettingsFile, data.ToJsonString(FavoriteStore.WriteOptions), new UTF8Encoding(false));
+        var path = StoragePaths.SettingsFile;
+        JsonObject data;
+        try
+        {
+            data = JsonNode.Parse(FavoriteStore.StripBom(File.ReadAllBytes(path))) as JsonObject
+                   ?? throw new StoreException($"As configurações em {path} não são um objeto JSON. Nada foi gravado.");
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            data = new JsonObject();
+        }
+        catch (JsonException error)
+        {
+            throw new StoreException($"As configurações em {path} estão ilegíveis ({error.Message}). Nada foi gravado.");
+        }
+        data[LibraryDirKey] = (directory ?? "").Trim();
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, data.ToJsonString(FavoriteStore.WriteOptions), new UTF8Encoding(false));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
     }
 
     private static JsonObject Read()

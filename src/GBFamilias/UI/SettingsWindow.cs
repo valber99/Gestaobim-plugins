@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using Gestaobim.Familias.Core;
@@ -13,7 +14,8 @@ namespace Gestaobim.Familias.UI;
 public static class SettingsWindow
 {
     /// <summary>Mostra a janela. Devolve true se o usuário salvou.</summary>
-    public static bool Edit(Window? owner, string? intro)
+    /// <param name="requireFolder">A pasta e obrigatoria (o usuario quer baixar agora): salvar com ela vazia e recusado.</param>
+    public static bool Edit(Window? owner, string? intro, bool requireFolder = false)
     {
         var settings = FamiliasSettings.Load();
         var panel = new StackPanel { Margin = new Thickness(16) };
@@ -25,6 +27,7 @@ public static class SettingsWindow
         // ---- pasta das familias baixadas
         panel.Children.Add(new TextBlock { Text = "Pasta das famílias do Revit", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 2) });
         var folder = new TextBox { Text = settings.DownloadsFolder, Padding = new Thickness(4) };
+        System.Windows.Automation.AutomationProperties.SetName(folder, "Pasta das famílias do Revit");
         var browse = new Button { Content = "Procurar…", Margin = new Thickness(6, 0, 0, 0), Padding = new Thickness(10, 4, 10, 4) };
         browse.Click += (_, _) =>
         {
@@ -47,6 +50,7 @@ public static class SettingsWindow
         var unlimited = new RadioButton { Content = "Sem limite", IsChecked = settings.CacheLimitGb == 0, Margin = new Thickness(0, 0, 0, 4) };
         var limited = new RadioButton { Content = "Limitar a", IsChecked = settings.CacheLimitGb > 0, VerticalAlignment = VerticalAlignment.Center };
         var gb = new TextBox { Text = settings.CacheLimitGb > 0 ? settings.CacheLimitGb.ToString() : "10", Width = 60, Padding = new Thickness(4), Margin = new Thickness(6, 0, 6, 0), IsEnabled = settings.CacheLimitGb > 0 };
+        System.Windows.Automation.AutomationProperties.SetName(gb, "Limite em GB");
         limited.Checked += (_, _) => gb.IsEnabled = true;
         unlimited.Checked += (_, _) => gb.IsEnabled = false;
         var limitRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -122,12 +126,22 @@ public static class SettingsWindow
             settings.DownloadsFolder = folder.Text.Trim();
             settings.CacheLimitGb = limitGb;
             var found = settings.Problems();
+            if (found.Count == 0 && requireFolder && settings.DownloadProblem() is { } missing) found = [missing];
             if (found.Count > 0)
             {
                 problems.Text = string.Join("\n", found);
+                folder.Focus();
                 return;
             }
-            settings.Save();
+            try
+            {
+                settings.Save();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                problems.Text = $"Não foi possível salvar as configurações: {error.Message}";
+                return;
+            }
             window.DialogResult = true;
         };
 
