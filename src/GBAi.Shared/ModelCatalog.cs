@@ -10,7 +10,7 @@ namespace Gestaobim.Ai;
 
 /// <summary>
 /// Lista de modelos que o gateway anuncia. O plugin roda o CLIProxyAPI com -local-model (sem buscar catalogo na internet), e a lista
-/// embutida no 8.1.1 e anterior ao Nano Banana 3. Aqui vai uma copia dessa mesma lista (Catalog/models-8.1.1.json) com os modelos
+/// embutida no 8.1.19 e anterior ao Nano Banana 3. Aqui vai uma copia dessa mesma lista (Catalog/models-8.1.19.json) com os modelos
 /// novos acrescentados; o gateway so mostra o que a conta conectada realmente libera, entao acrescentar nao inventa modelo.
 /// </summary>
 public static class ModelCatalog
@@ -19,7 +19,7 @@ public static class ModelCatalog
     public sealed record Extra(string Provider, string Id, string DisplayName, string Template);
 
     /// <summary>Versao do gateway de onde saiu a copia embutida. Com outra versao aprovada, a copia nao e usada (ficaria velha).</summary>
-    public const string SnapshotVersion = "8.1.1";
+    public const string SnapshotVersion = "8.1.19";
 
     public const string ResourceName = "Gestaobim.Ai.models.json";
     public const string FileName = "models-catalog.json";

@@ -81,6 +81,12 @@ public sealed class RenderReport
     public int ObjectCount { get; set; }
     public string? Note { get; set; }
     public string? EditedObject { get; set; }
+
+    /// <summary>Render pedido com fundo transparente: true se a imagem veio com canal alfa.</summary>
+    public bool? TransparentBackground { get; set; }
+
+    /// <summary>Edicao enviada com a mascara nativa do Nano Banana 3 (BASE_IMAGE + MASK).</summary>
+    public bool? NativeMask { get; set; }
     public double? ChangedInsideMask { get; set; }
     public double? ChangedOutsideMask { get; set; }
     /// <summary>Quanto o modelo mudou fora da mascara antes da composicao (o que o usuario veria sem ela).</summary>

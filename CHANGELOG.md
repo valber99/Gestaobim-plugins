@@ -5,6 +5,17 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## 0.6.1 — ferramentas do Nano Banana 3 no GB Render
+
+### Adicionado
+- **Fundo transparente (PNG)**: render só da edificação, sem céu nem entorno, pelo `imageConfig.background = TRANSPARENT` do Nano Banana 3. O relatório diz se a imagem veio mesmo com canal alfa.
+- **Ampliar 4K / 8K**: amplia o render atual sem redesenhar a cena (tarefa `UPSCALE`). 8K exige uma imagem 2K ou maior.
+- **Edição com máscara nativa**: com o Nano Banana 3, o render anterior vai marcado como imagem base e a área do objeto como máscara (`BASE_IMAGE` + `MASK`). A composição local continua garantindo que nada fora do objeto mude; gateways que recusam os campos novos recebem o pedido de antes.
+- **Cor exata (hex)** na edição de objeto, ex.: `#C8A27A`.
+
+### Alterado
+- Gateway CLIProxyAPI atualizado para 8.1.19, com espera pelo registro dos modelos das contas e nova tentativa na outra conta quando o Google pede verificação ("Verify your account").
+
 ## 0.6.0 — GB Layout, Nano Banana 3 e revisão de todos os plugins
 
 ### Adicionado

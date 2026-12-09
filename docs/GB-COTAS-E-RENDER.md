@@ -73,8 +73,8 @@ exato do tipo no projeto; vazio = o tipo padrão da vista). Se o arquivo tiver e
 para voltar ao padrão. Ao clicar em **Cotar com regras** ou **Planejar com IA**, o arquivo é relido automaticamente.
 
 Modelo de imagem pela conta Antigravity: o padrão é o **Nano Banana 3** (`gemini-nano-banana-3`), que mantém melhor a
-geometria e o resto da imagem ao editar. O gateway 8.1.1 não conhece esse modelo; o plugin grava a lista de modelos do
-próprio gateway com ele acrescentado (`src/GBAi.Shared/Catalog/models-8.1.1.json` + `ModelCatalog.Extras`) e aponta o
+geometria e o resto da imagem ao editar. O gateway 8.1.19 (o mais novo) ainda não conhece esse modelo; o plugin grava a lista de modelos do
+próprio gateway com ele acrescentado (`src/GBAi.Shared/Catalog/models-8.1.19.json` + `ModelCatalog.Extras`) e aponta o
 `config.yaml` para ela. O gateway só mostra o modelo se a conta conectada o liberar. Ao trocar a versão do gateway, gere a
 cópia nova da lista (ou deixe o plugin sem ela: com outra versão a cópia é ignorada).
 

@@ -62,8 +62,14 @@ public sealed class RoutedAiGateway : IAiGateway, IDisposable
             + "\n\nAbra \"Configurar IA\" e conecte uma conta ou informe uma chave de API.");
     }
 
-    public async Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default)
+    public Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default)
+        => GenerateImageAsync(model, prompt, images, aspectRatio, imageSize, ImageOptions.None, cancel);
+
+    /// <summary>Os recursos do Nano Banana 3 so existem no gateway; Higgsfield e OpenAI direta recebem o pedido comum.</summary>
+    public async Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, ImageOptions options, CancellationToken cancel = default)
     {
+        if (options.Task == ImageOptions.Upscale && (_settings.UsesHiggsfield || _settings.UsesOpenAiDirect))
+            throw new AiException("A ampliação usa o Nano Banana 3 pelo gateway. Em \"Configurar IA\", escolha o gateway (contas Antigravity) para ampliar.");
         if (_settings.UsesHiggsfield)
         {
             // O modelo escolhido na janela manda; sem ele, aceita um modelo da Higgsfield que venha do render (edicao) e
@@ -95,7 +101,7 @@ public sealed class RoutedAiGateway : IAiGateway, IDisposable
                 "As imagens estão configuradas para o gateway local, mas ele não está de pé"
                 + (_gatewayFailure is null ? "." : ": " + _gatewayFailure.Message)
                 + "\n\nAbra \"Configurar IA…\" e escolha a OpenAI API direta, a sua conta Higgsfield ou conecte uma conta no gateway.");
-        return await _gateway.GenerateImageAsync(model, prompt, images, aspectRatio, imageSize, cancel).ConfigureAwait(false);
+        return await _gateway.GenerateImageAsync(model, prompt, images, aspectRatio, imageSize, options, cancel).ConfigureAwait(false);
     }
 
     /// <summary>O cliente Higgsfield so nasce quando a primeira imagem vai sair por ele.</summary>

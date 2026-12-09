@@ -11,7 +11,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Catalog\models-8.1.1.json" LogicalName="Gestaobim.Ai.models.json" />
+    <EmbeddedResource Include="Catalog\models-8.1.19.json" LogicalName="Gestaobim.Ai.models.json" />
   </ItemGroup>
 
 </Project>

@@ -14,7 +14,7 @@ namespace GBAi.Shared.Tests;
 
 internal static class RealProxy
 {
-    /// <summary>build/cache/cliproxy-x/cli-proxy-api.exe (a v8.1.1 extraida do .zip da release), ou a que GBAI_TEST_PROXY apontar.</summary>
+    /// <summary>build/cache/cliproxy-x/cli-proxy-api.exe (a v8.1.19 extraida do .zip da release), ou a que GBAI_TEST_PROXY apontar.</summary>
     public static string? Find()
     {
         var env = Environment.GetEnvironmentVariable("GBAI_TEST_PROXY");

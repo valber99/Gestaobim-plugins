@@ -80,11 +80,14 @@ public static class RenderJob
     /// lugar; sem ele so PNG e conferido. A nota da conferencia vai para o relatorio e para <see cref="RenderReport.GeometryScore"/>.
     /// </summary>
     public static async Task<GeneratedRender> GenerateAsync(IAiGateway ai, string model, RenderPasses passes, RenderQuality quality, string folder, string? token = null,
-        CancellationToken cancel = default, RenderFidelity fidelity = RenderFidelity.Strict, Func<byte[], RawImage?>? decoder = null)
+        CancellationToken cancel = default, RenderFidelity fidelity = RenderFidelity.Strict, Func<byte[], RawImage?>? decoder = null,
+        bool transparentBackground = false)
     {
         if (string.IsNullOrWhiteSpace(model)) throw new AiException("Nenhum modelo de imagem foi escolhido. Abra \"Configurar IA\".");
+        if (transparentBackground && !AiSettings.IsNanoBanana3(model))
+            throw new InvalidOperationException("O fundo transparente é um recurso do Nano Banana 3. Escolha esse modelo ou desligue a opção.");
         Directory.CreateDirectory(folder);
-        var request = RenderPrompt.Build(passes.Layers, passes.Manifest, quality, fidelity);
+        var request = RenderPrompt.Build(passes.Layers, passes.Manifest, quality, fidelity, transparentBackground);
         var report = new RenderReport
         {
             Kind = "render", Model = model, Width = passes.Width, Height = passes.Height, ObjectCount = passes.Manifest.ObjectCount,
@@ -93,10 +96,93 @@ public static class RenderJob
         AddInputHashes(report, request);
         var timer = Stopwatch.StartNew();
         var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height), model);
-        var image = await ai.GenerateImageAsync(model, request.Prompt, request.Images, aspect, quality.ToImageSize(), cancel).ConfigureAwait(false);
+        var options = new ImageOptions(TransparentBackground: transparentBackground);
+        var image = await ai.GenerateImageAsync(model, request.Prompt, request.Images, aspect, quality.ToImageSize(), options, cancel).ConfigureAwait(false);
         report.DurationSeconds = Math.Round(timer.Elapsed.TotalSeconds, 2);
+        if (transparentBackground)
+        {
+            report.TransparentBackground = HasAlpha(image.Bytes);
+            if (report.TransparentBackground != true)
+                report.Note = "O modelo devolveu a imagem com fundo opaco (sem transparência). Tente de novo ou use um editor para recortar.";
+        }
         CheckGeometry(passes, image.Bytes, decoder, report);
         return Save(image, report, folder, "render", token);
+    }
+
+    /// <summary>PNG com canal alfa (tipo de cor 4 ou 6 no IHDR, ou um bloco tRNS). JPEG nunca tem.</summary>
+    public static bool HasAlpha(byte[] bytes)
+    {
+        if (bytes is null || bytes.Length < 33 || bytes[0] != 0x89 || bytes[1] != (byte)'P' || bytes[2] != (byte)'N' || bytes[3] != (byte)'G') return false;
+        var colorType = bytes[25];
+        if (colorType is 4 or 6) return true;
+        // tRNS antes do IDAT: transparencia por paleta ou cor-chave.
+        for (var i = 8; i + 8 <= bytes.Length;)
+        {
+            var length = (bytes[i] << 24) | (bytes[i + 1] << 16) | (bytes[i + 2] << 8) | bytes[i + 3];
+            var type = Encoding.ASCII.GetString(bytes, i + 4, 4);
+            if (type == "tRNS") return true;
+            if (type == "IDAT" || length < 0) return false;
+            i += 12 + length;
+        }
+        return false;
+    }
+
+    /// <summary>Largura e altura de um PNG ou JPEG pelo cabecalho, sem decodificar. Null se nao reconhecer.</summary>
+    public static (int Width, int Height)? ImageSize(byte[] bytes)
+    {
+        if (bytes is null || bytes.Length < 24) return null;
+        if (bytes[0] == 0x89 && bytes[1] == (byte)'P')
+            return ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19], (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]);
+        if (bytes[0] != 0xFF || bytes[1] != 0xD8) return null;
+        for (var i = 2; i + 9 < bytes.Length;)
+        {
+            if (bytes[i] != 0xFF) { i++; continue; }
+            var marker = bytes[i + 1];
+            if (marker is 0xD8 or 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
+            var length = (bytes[i + 2] << 8) | bytes[i + 3];
+            if (marker is >= 0xC0 and <= 0xCF && marker is not 0xC4 and not 0xC8 and not 0xCC)
+                return ((bytes[i + 7] << 8) | bytes[i + 8], (bytes[i + 5] << 8) | bytes[i + 6]);
+            i += 2 + length;
+        }
+        return null;
+    }
+
+    /// <summary>Lados aceitos pela ampliacao do Nano Banana 3 (8K so a partir de uma imagem 2K).</summary>
+    public static readonly IReadOnlyList<string> UpscaleSizes = ["4K", "8K"];
+
+    /// <summary>
+    /// Por que a ampliacao nao pode ser feita (null = pode). Regras da Google: cada lado entre 16 e 16384 px, no maximo 8192x8192 no total,
+    /// proporcao ate 8:1, e 8K so de uma imagem 2K (mais de 2048 blocos de 32 px ou lado maior a partir de 4096).
+    /// </summary>
+    public static string? UpscaleProblem(int width, int height, string size)
+    {
+        if (!UpscaleSizes.Contains(size)) return $"Tamanho de ampliação desconhecido: {size}.";
+        if (width < 16 || height < 16 || width > 16384 || height > 16384 || (long)width * height > 8192L * 8192)
+            return $"A imagem de {width}x{height} está fora dos limites da ampliação.";
+        if (Math.Max(width, height) > 8 * Math.Min(width, height)) return "A imagem é estreita demais para ampliar (proporção acima de 8:1).";
+        var patches = (long)Math.Ceiling(width / 32.0) * (long)Math.Ceiling(height / 32.0);
+        if (size == "8K" && patches <= 2048 && Math.Max(width, height) < 4096)
+            return "Para 8K a imagem precisa ser 2K ou maior. Amplie primeiro para 4K e depois para 8K.";
+        if (Math.Max(width, height) >= (size == "4K" ? 4096 : 8192)) return $"A imagem já tem {width}x{height}: não há o que ampliar para {size}.";
+        return null;
+    }
+
+    /// <summary>Amplia um render pronto com o Nano Banana 3 (task UPSCALE): mesma imagem, mais pixels, sem redesenhar.</summary>
+    public static async Task<GeneratedRender> UpscaleAsync(IAiGateway ai, string model, byte[] render, string mime, string size, string folder, string? token = null,
+        CancellationToken cancel = default)
+    {
+        if (!AiSettings.IsNanoBanana3(model)) throw new InvalidOperationException("A ampliação é um recurso do Nano Banana 3. Escolha esse modelo para ampliar.");
+        if (render is null || render.Length == 0) throw new InvalidOperationException("Gere um render antes de ampliar.");
+        if (ImageSize(render) is { } dims && UpscaleProblem(dims.Width, dims.Height, size) is { } problem) throw new InvalidOperationException(problem);
+        Directory.CreateDirectory(folder);
+        var report = new RenderReport { Kind = "ampliacao", Model = model, Width = ImageSize(render)?.Width ?? 0, Height = ImageSize(render)?.Height ?? 0 };
+        report.InputSha256["0 render"] = RenderBundle.Sha256(render);
+        var timer = Stopwatch.StartNew();
+        var image = await ai.GenerateImageAsync(model, "", [new ImagePart("0 render", mime, render)], null, size, new ImageOptions(Task: ImageOptions.Upscale), cancel)
+            .ConfigureAwait(false);
+        report.DurationSeconds = Math.Round(timer.Elapsed.TotalSeconds, 2);
+        if (ImageSize(image.Bytes) is { } outDims) report.Note = $"Ampliado para {outDims.Width}x{outDims.Height}.";
+        return Save(image with { Text = null }, report, folder, "ampliado", token);
     }
 
     /// <summary>Compara as bordas do render com os contornos do guia. Falha na decodificacao so deixa a nota de fora.</summary>
@@ -134,7 +220,7 @@ public static class RenderJob
     /// </summary>
     public static async Task<EditedRender> EditAsync(IAiGateway ai, string model, RenderPasses passes, byte[] previousRender, IEnumerable<long> elementIds, string instruction,
         string description, RenderQuality quality, string folder, Func<byte[], RawImage?>? decoder = null, string? token = null, CancellationToken cancel = default,
-        string previousRenderMime = "image/png")
+        string previousRenderMime = "image/png", string? exactColor = null)
     {
         if (string.IsNullOrWhiteSpace(model)) throw new AiException("Nenhum modelo de imagem foi escolhido. Abra \"Configurar IA\".");
         if (string.IsNullOrWhiteSpace(instruction)) throw new InvalidOperationException("Diga o que mudar no objeto selecionado.");
@@ -147,8 +233,11 @@ public static class RenderJob
         if (!mask.Data.Any(v => v != 0)) throw new InvalidOperationException("O objeto escolhido não tem pixels visíveis no render atual.");
 
         Directory.CreateDirectory(folder);
-        var request = RenderPrompt.BuildEdit(previousRender, mask, instruction, description, previousRenderMime, passes.Layers.Guide);
-        var report = new RenderReport { Kind = "edit", Model = model, Width = passes.Width, Height = passes.Height, EditedObject = description, ObjectCount = indexes.Count };
+        var request = RenderPrompt.BuildEdit(previousRender, mask, instruction, description, previousRenderMime, passes.Layers.Guide, exactColor);
+        var nativeMask = AiSettings.IsNanoBanana3(model) ? NativeMaskImages(request.Images, previousRender, mask) : null;
+        if (nativeMask is not null) request = request with { Images = nativeMask };
+        var report = new RenderReport { Kind = "edit", Model = model, Width = passes.Width, Height = passes.Height, EditedObject = description, ObjectCount = indexes.Count,
+            NativeMask = nativeMask is not null };
         AddInputHashes(report, request);
         var timer = Stopwatch.StartNew();
         var aspect = SupportedAspectRatio((double)passes.Width / Math.Max(1, passes.Height), model);
@@ -190,6 +279,24 @@ public static class RenderJob
         // A edicao tambem pode deslocar a camera: a mesma nota de geometria do render vale para a imagem editada.
         CheckGeometry(passes, image.Bytes, decoder, report);
         return new EditedRender(Save(image, report, folder, "edicao", token), check);
+    }
+
+    /// <summary>
+    /// Edicao por mascara do proprio Nano Banana 3: o render anterior vai marcado como BASE_IMAGE e a mascara (do tamanho dele, PNG binario,
+    /// branco = editar) como MASK. Regras da Google: base opaca, entre 512x512 e o orcamento 2K (4096 blocos de 32 px). Fora disso devolve
+    /// null e a edicao segue como antes (a composicao local garante a mascara de qualquer jeito).
+    /// </summary>
+    public static IReadOnlyList<ImagePart>? NativeMaskImages(IReadOnlyList<ImagePart> images, byte[] previousRender, RawImage mask)
+    {
+        if (images.Count < 2 || HasAlpha(previousRender) || ImageSize(previousRender) is not { } size) return null;
+        var patches = (long)Math.Ceiling(size.Width / 32.0) * (long)Math.Ceiling(size.Height / 32.0);
+        if (Math.Min(size.Width, size.Height) < 512 || patches > 4096) return null;
+        var scaled = EditCheck.ResizeNearest(mask, size.Width, size.Height);
+        var binary = new RawImage(scaled.Width, scaled.Height, PngKind.Gray8, scaled.Data.Select(v => v > 127 ? (byte)255 : (byte)0).ToArray());
+        var list = images.ToList();
+        list[0] = list[0] with { Reference = ImagePart.BaseImage };
+        list[1] = list[1] with { Bytes = Png.Encode(binary), MimeType = "image/png", Reference = ImagePart.Mask };
+        return list;
     }
 
     /// <summary>Raio da borda suave da composicao, convertido para os pixels dos passes.</summary>

@@ -45,10 +45,29 @@ public static class RenderPrompt
         """;
 
     /// <summary>Monta o pedido do render no modo escolhido.</summary>
-    public static RenderRequest Build(RenderLayers layers, ManifestResult manifest, RenderQuality quality = RenderQuality.TwoK, RenderFidelity fidelity = RenderFidelity.Strict)
+    public static RenderRequest Build(RenderLayers layers, ManifestResult manifest, RenderQuality quality = RenderQuality.TwoK, RenderFidelity fidelity = RenderFidelity.Strict,
+        bool transparentBackground = false)
     {
-        if (fidelity == RenderFidelity.Strict && layers.Guide is { } guide) return BuildStrict(guide, manifest);
-        return BuildAllLayers(layers, manifest);
+        var request = fidelity == RenderFidelity.Strict && layers.Guide is { } guide ? BuildStrict(guide, manifest) : BuildAllLayers(layers, manifest);
+        return transparentBackground ? request with { Prompt = request.Prompt + "\n" + TransparentBackgroundRule } : request;
+    }
+
+    /// <summary>
+    /// Fundo transparente (Nano Banana 3, imageConfig.background = TRANSPARENT): vale mais que a regra de ceu e entorno. Sem "checkerboard" nem
+    /// "fundo branco" no texto, que o modelo desenharia de verdade.
+    /// </summary>
+    public const string TransparentBackgroundRule =
+        "Output override - transparent background: render only the building and the objects of the model. Every empty light-grey area (sky and distant surroundings) must be fully transparent (alpha 0) - do not paint any sky, landscape or ground there. Keep clean, natural edges around the model and soft partial transparency only where glass shows the outside.";
+
+    /// <summary>
+    /// Cor exata para a edicao (o Nano Banana 3 segue codigos hex no texto). Devolve "#RRGGBB" em maiusculas, ou null se nao for uma cor.
+    /// </summary>
+    public static string? NormalizeHex(string? text)
+    {
+        var t = (text ?? "").Trim();
+        if (t.StartsWith('#')) t = t[1..];
+        if (t.Length == 3 && t.All(System.Uri.IsHexDigit)) t = string.Concat(t.Select(c => $"{c}{c}"));
+        return t.Length == 6 && t.All(System.Uri.IsHexDigit) ? "#" + t.ToUpperInvariant() : null;
     }
 
     private static RenderRequest BuildStrict(RawImage guide, ManifestResult manifest)
@@ -171,8 +190,10 @@ public static class RenderPrompt
     /// Troca so os objetos da mascara (uma cadeira, o fundo). Manda o render anterior e a mascara binaria; o resto da cena tem de ficar igual.
     /// </summary>
     public static RenderRequest BuildEdit(byte[] previousRender, RawImage objectMask, string instruction, string objectDescription, string previousRenderMime = "image/png",
-        RawImage? geometryGuide = null)
+        RawImage? geometryGuide = null, string? exactColor = null)
     {
+        if (NormalizeHex(exactColor) is { } hex)
+            instruction = $"{instruction.Trim()} Use exactly the color {hex} for the new surface (match this hex value, lit by the scene's light).";
         var mime = string.IsNullOrWhiteSpace(previousRenderMime) ? "image/png" : previousRenderMime;
         var images = new List<ImagePart>
         {

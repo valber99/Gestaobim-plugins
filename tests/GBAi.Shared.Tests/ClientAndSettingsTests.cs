@@ -105,6 +105,103 @@ public class AiClientTests
         Assert.Equal("assistant", sent["messages"]![2]!["role"]!.GetValue<string>());
     }
 
+    private const string VerifyBody = """{"error":{"code":403,"message":"Verify your account to continue.","status":"PERMISSION_DENIED"}}""";
+
+    [Fact]
+    public async Task AccountVerificationIsRetriedOnTheNextAccount()
+    {
+        var calls = 0;
+        using var fake = new FakeGateway
+        {
+            Responder = (_, _) => ++calls == 1
+                ? (403, VerifyBody)
+                : (200, """{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}}]}"""),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var result = await client.GenerateImageAsync("gemini-nano-banana-3", "render", [], "16:9", "2K");
+        Assert.Equal([1, 2, 3], result.Bytes);
+        Assert.Equal(2, fake.Requests.Count);
+    }
+
+    [Fact]
+    public async Task AccountVerificationEverywhereGivesAClearMessage()
+    {
+        using var fake = new FakeGateway { Responder = (_, _) => (403, VerifyBody) };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var error = await Assert.ThrowsAsync<AiException>(() => client.GenerateImageAsync("gemini-nano-banana-3", "render", [], "16:9", "2K"));
+        Assert.Equal(AiClient.AccountValidationMessage, error.Message);
+        Assert.Equal(AiClient.AccountValidationAttempts, fake.Requests.Count);
+    }
+
+    private const string OkImage = """{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}}]}""";
+
+    [Fact]
+    public void UpscaleBodyHasOnlyTheImageAndTheTask()
+    {
+        var body = AiClient.BuildImageBody("ignorado", [new ImagePart("0 render", "image/png", [1, 2, 3], ImagePart.BaseImage)], "16:9", "4K",
+            new ImageOptions(Task: ImageOptions.Upscale));
+        var parts = body["contents"]![0]!["parts"]!.AsArray();
+        var part = Assert.Single(parts);
+        Assert.NotNull(part!["inlineData"]);
+        Assert.Null(part["imageMetadata"]);
+        var config = body["generationConfig"]!["imageConfig"]!;
+        Assert.Equal("UPSCALE", config["task"]!.ToString());
+        Assert.Equal("4K", config["imageSize"]!.ToString());
+        Assert.Null(config["aspectRatio"]);
+    }
+
+    [Fact]
+    public void MaskEditAndTransparencyGoInTheBody()
+    {
+        IReadOnlyList<ImagePart> images = [new("0 base", "image/png", [1], ImagePart.BaseImage), new("1 mask", "image/png", [2], ImagePart.Mask)];
+        var body = AiClient.BuildImageBody("edite", images, "16:9", "2K", new ImageOptions(TransparentBackground: true));
+        var json = body.ToJsonString();
+        Assert.Contains("\"referenceType\":\"BASE_IMAGE\"", json);
+        Assert.Contains("\"referenceType\":\"MASK\"", json);
+        Assert.Equal("TRANSPARENT", body["generationConfig"]!["imageConfig"]!["background"]!.ToString());
+
+        var plain = AiClient.BuildImageBody("edite", images, "16:9", "2K", new ImageOptions(TransparentBackground: true), extras: false).ToJsonString();
+        Assert.DoesNotContain("referenceType", plain);
+        Assert.DoesNotContain("TRANSPARENT", plain);
+        Assert.Contains("16:9", plain);
+    }
+
+    [Fact]
+    public async Task AGatewayThatRejectsTheNewFieldsGetsThePlainRequest()
+    {
+        using var fake = new FakeGateway
+        {
+            Responder = (_, body) => body.Contains("referenceType")
+                ? (400, """{"error":{"message":"Invalid JSON payload received. Unknown name \"imageMetadata\""}}""")
+                : (200, OkImage),
+        };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        var result = await client.GenerateImageAsync("gemini-nano-banana-3", "edite", [new ImagePart("0", "image/png", [1], ImagePart.BaseImage)], "16:9", "2K",
+            ImageOptions.None);
+        Assert.Equal([1, 2, 3], result.Bytes);
+        Assert.Equal(2, fake.Requests.Count);
+        Assert.DoesNotContain("referenceType", fake.Requests[1].Body);
+    }
+
+    [Fact]
+    public async Task ARejectedUpscaleIsNotRetriedAsARender()
+    {
+        using var fake = new FakeGateway { Responder = (_, _) => (400, """{"error":{"message":"aspectRatio is not supported for task UPSCALE"}}""") };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        await Assert.ThrowsAsync<AiException>(() => client.GenerateImageAsync("gemini-nano-banana-3", "", [new ImagePart("0", "image/png", [1])], null, "4K",
+            new ImageOptions(Task: ImageOptions.Upscale)));
+        Assert.Single(fake.Requests);
+    }
+
+    [Fact]
+    public async Task OtherForbiddenErrorsAreNotRetried()
+    {
+        using var fake = new FakeGateway { Responder = (_, _) => (403, """{"error":{"message":"permission denied"}}""") };
+        using var client = new AiClient(fake.BaseUrl, Token);
+        await Assert.ThrowsAsync<AiException>(() => client.GenerateImageAsync("gemini-nano-banana-3", "render", [], "16:9", "2K"));
+        Assert.Single(fake.Requests);
+    }
+
     [Fact]
     public async Task GenerateImageSendsLabeledPartsAndParsesInlineData()
     {

@@ -225,6 +225,23 @@ public static class RenderWindow
             Foreground = AiUi.TitleFg,
         };
         imagePanel.Children.Add(replaceBackground);
+        var transparentBox = new CheckBox
+        {
+            Content = new TextBlock { Text = "Fundo transparente (PNG) — só o Nano Banana 3", TextWrapping = TextWrapping.Wrap },
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsChecked = false,
+            Margin = new Thickness(0, 5, 0, 0),
+            Foreground = AiUi.TitleFg,
+            ToolTip = "O céu e o entorno saem transparentes: só a edificação, pronta para montar sobre outra foto ou prancha.",
+        };
+        void SyncBackgroundOptions()
+        {
+            var transparent = transparentBox.IsChecked == true;
+            replaceBackground.IsEnabled = environment.IsEnabled = !transparent && transparentBox.IsEnabled;
+        }
+        transparentBox.Checked += (_, _) => SyncBackgroundOptions();
+        transparentBox.Unchecked += (_, _) => SyncBackgroundOptions();
+        imagePanel.Children.Add(transparentBox);
         leftStack.Children.Add(AiUi.Card("Imagem", imagePanel));
 
         // Mais opcoes (fechado por padrao): privacidade e pasta de saida
@@ -303,8 +320,29 @@ public static class RenderWindow
         editButton.IsEnabled = false;
         editButton.HorizontalAlignment = HorizontalAlignment.Left;
         editButton.Margin = new Thickness(0, 8, 0, 0);
+        var colorBox = new TextBox
+        {
+            Padding = new Thickness(6, 4, 6, 4),
+            BorderBrush = AiUi.SecondaryBorder,
+            IsEnabled = false,
+            Width = 96,
+            MaxLength = 7,
+            ToolTip = "Opcional: código da cor (ex.: #C8A27A). O Nano Banana 3 aplica exatamente essa cor no objeto.",
+        };
+        var colorSwatch = new Border { Width = 22, Height = 22, Margin = new Thickness(6, 0, 0, 0), BorderBrush = AiUi.SecondaryBorder, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3) };
+        colorBox.TextChanged += (_, _) =>
+        {
+            var hex = RenderPrompt.NormalizeHex(colorBox.Text);
+            try { colorSwatch.Background = hex is null ? Brushes.Transparent : (Brush)new BrushConverter().ConvertFromString(hex)!; }
+            catch { colorSwatch.Background = Brushes.Transparent; }
+        };
+        var colorRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        colorRow.Children.Add(new TextBlock { Text = "Cor exata (hex, opcional)", VerticalAlignment = VerticalAlignment.Center, Foreground = AiUi.TitleFg, FontSize = 12, Margin = new Thickness(0, 0, 8, 0) });
+        colorRow.Children.Add(colorBox);
+        colorRow.Children.Add(colorSwatch);
         editPanel.Children.Add(objectRow);
         editPanel.Children.Add(instruction);
+        editPanel.Children.Add(colorRow);
         editPanel.Children.Add(editButton);
         var editHint = AiUi.Note("Disponível depois do primeiro render: escolha o objeto, diga o que muda e só a área dele é refeita.");
         editPanel.Children.Add(editHint);
@@ -396,7 +434,7 @@ public static class RenderWindow
         openImage.Margin = new Thickness(0, 0, 8, 0);
         var openFolder = AiUi.SecondaryButton("Abrir pasta");
         openFolder.Margin = new Thickness(0, 0, 8, 0);
-        var compareButton = AiUi.SecondaryButton("Segure p/ comparar com o modelo");
+        var compareButton = AiUi.SecondaryButton("Comparar (segure)");
         compareButton.IsEnabled = false;
         compareButton.Margin = new Thickness(0, 0, 12, 0);
         compareButton.ToolTip = "Enquanto o botão estiver pressionado a prévia mostra o guia do Revit no lugar do render.";
@@ -410,11 +448,20 @@ public static class RenderWindow
             Foreground = AiUi.TitleFg,
             FontSize = 12,
         };
+        var upscale4k = AiUi.SecondaryButton("Ampliar 4K");
+        var upscale8k = AiUi.SecondaryButton("8K");
+        upscale4k.IsEnabled = upscale8k.IsEnabled = false;
+        upscale4k.Margin = new Thickness(0, 0, 4, 0);
+        upscale8k.Margin = new Thickness(0, 0, 12, 0);
+        upscale4k.ToolTip = "Amplia o render atual com o Nano Banana 3 sem redesenhar a cena (mais pixels e detalhe). Salva uma imagem nova.";
+        upscale8k.ToolTip = "Amplia para 8K. Precisa de um render 2K ou maior: amplie para 4K antes, se for 1K.";
         var previewBtns = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
         var leftPreviewBtns = new StackPanel { Orientation = Orientation.Horizontal };
         leftPreviewBtns.Children.Add(openImage);
         leftPreviewBtns.Children.Add(openFolder);
         leftPreviewBtns.Children.Add(compareButton);
+        leftPreviewBtns.Children.Add(upscale4k);
+        leftPreviewBtns.Children.Add(upscale8k);
         DockPanel.SetDock(leftPreviewBtns, Dock.Left);
         DockPanel.SetDock(highlightToggle, Dock.Right);
         previewBtns.Children.Add(leftPreviewBtns);
@@ -879,7 +926,9 @@ public static class RenderWindow
             providerBox.IsEnabled = modelBox.IsEnabled = quality.IsEnabled = fidelityBox.IsEnabled = !value;
             foreach (var b in presetButtons) b.IsEnabled = !value;
             compareButton.IsEnabled = !value && lastRender is not null && renderPasses?.Layers.Guide is not null;
-            prompt.IsEnabled = environment.IsEnabled = replaceBackground.IsEnabled = strip.IsEnabled = !value;
+            prompt.IsEnabled = strip.IsEnabled = transparentBox.IsEnabled = !value;
+            SyncBackgroundOptions();
+            upscale4k.IsEnabled = upscale8k.IsEnabled = !value && lastRender is not null;
             folder.IsEnabled = browse.IsEnabled = !value;
             cancelButton.IsEnabled = value;
 
@@ -889,7 +938,7 @@ public static class RenderWindow
             showButton.IsEnabled = !value && hasObjects;
             highlightToggle.IsEnabled = !value && hasObjects;
             layerViewBox.IsEnabled = !value && (passes is not null || hasRender);
-            instruction.IsEnabled = !value && hasRender && hasObjects;
+            instruction.IsEnabled = colorBox.IsEnabled = !value && hasRender && hasObjects;
             editButton.IsEnabled = !value && hasRender && hasObjects;
             UpdateEditHint();
         }
@@ -1242,7 +1291,7 @@ public static class RenderWindow
                 var fidelity = fidelityBox.SelectedIndex == 1 ? RenderFidelity.AllLayers : RenderFidelity.Strict;
                 var q = SelectedQuality();
                 var render = await RenderJob.GenerateAsync(connection.Client, model, built, q, outDir, token: connection.ClientToken, cancel: token,
-                    fidelity: fidelity, decoder: DecodeOnUi);
+                    fidelity: fidelity, decoder: DecodeOnUi, transparentBackground: transparentBox.IsChecked == true);
                 if (closed) return;
                 lastRender = render;
                 renderPasses = built;
@@ -1316,6 +1365,14 @@ public static class RenderWindow
                 instruction.Focus();
                 return;
             }
+            var colorText = colorBox.Text.Trim();
+            var exactColor = RenderPrompt.NormalizeHex(colorText);
+            if (colorText.Length > 0 && exactColor is null)
+            {
+                AiUi.SetStatus(statusBox, statusText, statusBar, "A cor exata precisa ser um código hex, como #C8A27A (ou deixe o campo vazio).", StatusKind.Warn);
+                colorBox.Focus();
+                return;
+            }
             var ids = SelectedIds(chosen);
             if (ids.Count == 0)
             {
@@ -1340,7 +1397,7 @@ public static class RenderWindow
                 if (string.IsNullOrWhiteSpace(model)) throw new AiException("Nenhum modelo de imagem disponível. Clique em \"Contas e chaves…\" e conecte uma conta ou chave de API.");
                 AiUi.SetStatus(statusBox, statusText, statusBar, $"Editando {description} com {model}… \"Cancelar\" interrompe.", StatusKind.Info, busy: true);
                 var edited = await RenderJob.EditAsync(connection.Client, model, basePasses, baseRender.Bytes, ids, instructionText, description,
-                    renderQuality, outDir, DecodeOnUi, token: connection.ClientToken, cancel: token, previousRenderMime: baseRender.Mime);
+                    renderQuality, outDir, DecodeOnUi, token: connection.ClientToken, cancel: token, previousRenderMime: baseRender.Mime, exactColor: exactColor);
                 if (closed) return;
                 lastRender = edited.Render;
                 layerViewBox.SelectedIndex = 0;
@@ -1358,6 +1415,7 @@ public static class RenderWindow
                     { } c => $" Confira: mudou {c.ChangedInside:P0} do objeto e {c.ChangedOutside:P1} do resto (a edição deveria ficar só no objeto).",
                     null => " A conferência da edição não pôde ser feita (formato da imagem).",
                 };
+                if (report.NativeMask == true) summary += " (máscara nativa do Nano Banana 3)";
                 AiUi.SetStatus(statusBox, statusText, statusBar, $"Edição pronta ({model}): {edited.Render.ImagePath}." + summary, kind);
             }
             catch (OperationCanceledException)
@@ -1378,6 +1436,57 @@ public static class RenderWindow
                 if (!closed) SetBusy(false);
             }
         };
+
+        async Task UpscaleCurrent(string size)
+        {
+            if (busy || closed || lastRender is null) return;
+            if (OutputFolder() is not { } outDir) return;
+            var source = lastRender;
+            var sourcePasses = renderPasses;
+            PersistSelectedAiChoice();
+            SetBusy(true);
+            var token = StartRun();
+            try
+            {
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"Conectando para ampliar para {size}…", StatusKind.Info, busy: true);
+                using var connection = await AiService.ConnectAsync(token, SelectedProviderValue(), SelectedModelValue());
+                if (closed) return;
+                var model = connection.ImageModel;
+                if (!AiSettings.IsNanoBanana3(model))
+                    throw new InvalidOperationException($"A ampliação usa o Nano Banana 3, e o modelo escolhido é {model}. Escolha gemini-nano-banana-3 em \"Modelo\".");
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"Ampliando para {size} com {model}… pode levar alguns minutos.", StatusKind.Info, busy: true);
+                var upscaled = await RenderJob.UpscaleAsync(connection.Client, model, source.Bytes, source.Mime, size, outDir, connection.ClientToken, token);
+                if (closed) return;
+                lastRender = upscaled;
+                layerViewBox.SelectedIndex = 0;
+                ShowPreviewBytes(upscaled.Bytes, upscaled.ImagePath, sourcePasses);
+                previewMeta.Text = $"{upscaled.Report.Note} · {model} · {upscaled.Report.DurationSeconds:0} s";
+                AiUi.SetStatus(statusBox, statusText, statusBar, $"Imagem ampliada ({upscaled.Report.Note}): {upscaled.ImagePath}", StatusKind.Ok);
+            }
+            catch (OperationCanceledException)
+            {
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, userCancelled ? "Ampliação cancelada." : "A ampliação demorou demais. Tente 4K em vez de 8K.", StatusKind.Warn);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, $"Não foi possível gravar a imagem ampliada ({outDir}): {error.Message}", StatusKind.Error);
+            }
+            catch (InvalidOperationException error)
+            {
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, error.Message, StatusKind.Warn);
+            }
+            catch (Exception error)
+            {
+                if (!closed) AiUi.SetStatus(statusBox, statusText, statusBar, AiClient.DescribeError(error), StatusKind.Error);
+            }
+            finally
+            {
+                EndRun();
+                if (!closed) SetBusy(false);
+            }
+        }
+        upscale4k.Click += async (_, _) => await UpscaleCurrent("4K");
+        upscale8k.Click += async (_, _) => await UpscaleCurrent("8K");
 
         openImage.Click += (_, _) =>
         {

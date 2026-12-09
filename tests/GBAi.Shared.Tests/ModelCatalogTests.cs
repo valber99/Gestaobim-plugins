@@ -108,3 +108,21 @@ public class ModelCatalogTests
         Assert.Null(AiSettings.ImageModelWarning("gemini-nano-banana-3", models));
     }
 }
+
+public class GatewayReadinessTests
+{
+    [Fact]
+    public void ExpectedOwnersComeFromTheAccountFiles()
+    {
+        var owners = GatewayHost.ExpectedOwners(["C:/a/antigravity-x@y.com.json", "codex-123.json", "antigravity-z.json", "notas.txt", "semprovedor.json"]);
+        Assert.Equal(["antigravity", "openai"], owners);
+    }
+
+    [Fact]
+    public void ReadyOnlyWhenEveryAccountHasModels()
+    {
+        Assert.False(GatewayHost.AccountsReady(["antigravity", "openai"], ["openai", "openai", null]));
+        Assert.True(GatewayHost.AccountsReady(["antigravity", "openai"], ["openai", "antigravity"]));
+        Assert.True(GatewayHost.AccountsReady([], []));
+    }
+}

@@ -22,7 +22,23 @@ public sealed class AiException(string message, int status = 0) : Exception(mess
 public sealed record ModelInfo(string Id, string OwnedBy);
 
 /// <summary>Uma imagem a enviar ao modelo, com um rotulo que o prompt cita ("clay", "mask", "ref_1"...).</summary>
-public sealed record ImagePart(string Label, string MimeType, byte[] Bytes);
+public sealed record ImagePart(string Label, string MimeType, byte[] Bytes, string? Reference = null)
+{
+    /// <summary>Papel da imagem na edicao por mascara do Nano Banana 3 (imageMetadata.referenceType).</summary>
+    public const string BaseImage = "BASE_IMAGE";
+    public const string Mask = "MASK";
+}
+
+/// <summary>
+/// Recursos do Nano Banana 3 (imageConfig): fundo transparente e tarefas como a ampliacao. Modelos que nao os conhecem recebem o
+/// pedido sem eles (o cliente repete sem esses campos quando o gateway recusa).
+/// </summary>
+public sealed record ImageOptions(bool TransparentBackground = false, string? Task = null)
+{
+    /// <summary>Ampliacao: so as imagens, sem texto nem proporcao (a do original e mantida). Saida 2K, 4K ou 8K.</summary>
+    public const string Upscale = "UPSCALE";
+    public static readonly ImageOptions None = new();
+}
 
 /// <summary>Uma mensagem de conversa (system, user, assistant) com imagens opcionais para visao/referencia.</summary>
 public sealed record ChatMessage(string Role, string Content, IReadOnlyList<ImagePart>? Images = null);
@@ -48,6 +64,12 @@ public interface IAiGateway
 
     /// <summary>Imagens e texto para uma imagem (render, edicao).</summary>
     Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default);
+
+    /// <summary>Com os recursos do Nano Banana 3. Quem nao os suporta ignora as opcoes (e o papel das imagens).</summary>
+    Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, ImageOptions options, CancellationToken cancel = default)
+        => options.Task == ImageOptions.Upscale
+            ? throw new AiException("Este provedor de IA não amplia imagens. Use o Nano Banana 3 pelo gateway (contas Antigravity).")
+            : GenerateImageAsync(model, prompt, images, aspectRatio, imageSize, cancel);
 }
 
 /// <summary>Fala com o gateway local (CLIProxyAPI) pelas APIs compativeis com OpenAI e Gemini, sempre com o Bearer da sessao.</summary>
@@ -140,46 +162,81 @@ public sealed class AiClient : IAiGateway, IDisposable
         return text;
     }
 
-    public async Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default)
-    {
-        if (IsOpenAiImageModel(model))
-            return await GenerateOpenAiImageAsync(model, prompt, images, aspectRatio, imageSize, cancel).ConfigureAwait(false);
+    public Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, CancellationToken cancel = default)
+        => GenerateImageAsync(model, prompt, images, aspectRatio, imageSize, ImageOptions.None, cancel);
 
+    /// <summary>
+    /// Corpo do generateContent. Na ampliacao vao so as imagens (texto ou proporcao dao 400). Com <paramref name="extras"/> falso
+    /// saem o fundo transparente e o papel das imagens (para gateways/modelos que os recusam).
+    /// </summary>
+    public static JsonObject BuildImageBody(string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, ImageOptions options,
+        bool includeImageConfig = true, bool extras = true)
+    {
+        var upscale = options.Task == ImageOptions.Upscale;
         var parts = new JsonArray();
         foreach (var image in images)
         {
-            parts.Add(new JsonObject { ["text"] = $"[{image.Label}]" });
-            parts.Add(new JsonObject
+            if (!upscale) parts.Add(new JsonObject { ["text"] = $"[{image.Label}]" });
+            var part = new JsonObject
             {
                 ["inlineData"] = new JsonObject { ["mimeType"] = image.MimeType, ["data"] = Convert.ToBase64String(image.Bytes) },
-            });
-        }
-        parts.Add(new JsonObject { ["text"] = prompt });
-
-        JsonObject BuildBody(bool includeImageConfig)
-        {
-            var generation = new JsonObject { ["responseModalities"] = new JsonArray("TEXT", "IMAGE") };
-            if (includeImageConfig)
-            {
-                var imageConfig = new JsonObject();
-                if (!string.IsNullOrEmpty(aspectRatio)) imageConfig["aspectRatio"] = aspectRatio;
-                if (!string.IsNullOrEmpty(imageSize)) imageConfig["imageSize"] = imageSize;
-                if (imageConfig.Count > 0) generation["imageConfig"] = imageConfig;
-            }
-            return new JsonObject
-            {
-                ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = parts.DeepClone() }),
-                ["generationConfig"] = generation,
             };
+            if (extras && !upscale && image.Reference is { Length: > 0 } reference)
+                part["imageMetadata"] = new JsonObject { ["referenceType"] = reference };
+            parts.Add(part);
         }
+        if (!upscale) parts.Add(new JsonObject { ["text"] = prompt });
+
+        var generation = new JsonObject { ["responseModalities"] = new JsonArray(upscale ? ["IMAGE"] : new JsonNode[] { "TEXT", "IMAGE" }) };
+        var imageConfig = new JsonObject();
+        if (upscale) imageConfig["task"] = ImageOptions.Upscale;
+        if (includeImageConfig || upscale)
+        {
+            if (!upscale && !string.IsNullOrEmpty(aspectRatio)) imageConfig["aspectRatio"] = aspectRatio;
+            if (!string.IsNullOrEmpty(imageSize)) imageConfig["imageSize"] = imageSize;
+        }
+        if (extras && options.TransparentBackground && !upscale) imageConfig["background"] = "TRANSPARENT";
+        if (imageConfig.Count > 0) generation["imageConfig"] = imageConfig;
+        return new JsonObject
+        {
+            ["contents"] = new JsonArray(new JsonObject { ["role"] = "user", ["parts"] = parts }),
+            ["generationConfig"] = generation,
+        };
+    }
+
+    /// <summary>O gateway ou o modelo recusou um campo novo (imageMetadata, background, task).</summary>
+    private static bool RejectsExtras(AiException error) =>
+        error.Status == 400
+        && new[] { "imageMetadata", "image_metadata", "referenceType", "reference_type", "background" }
+            .Any(word => error.Message.Contains(word, StringComparison.OrdinalIgnoreCase));
+
+    public async Task<ImageResult> GenerateImageAsync(string model, string prompt, IReadOnlyList<ImagePart> images, string? aspectRatio, string? imageSize, ImageOptions options, CancellationToken cancel = default)
+    {
+        options ??= ImageOptions.None;
+        if (IsOpenAiImageModel(model))
+        {
+            if (options.Task == ImageOptions.Upscale) throw new AiException("Os modelos gpt-image não ampliam imagens. Use o Nano Banana 3.");
+            return await GenerateOpenAiImageAsync(model, prompt, images, aspectRatio, imageSize, cancel).ConfigureAwait(false);
+        }
+
+        var hasExtras = options.TransparentBackground || images.Any(i => i.Reference is not null);
+        JsonObject BuildBody(bool includeImageConfig, bool extras = true) => BuildImageBody(prompt, images, aspectRatio, imageSize, options, includeImageConfig, extras);
 
         var path = $"/v1beta/models/{Uri.EscapeDataString(model)}:generateContent";
         JsonNode? node;
         try
         {
-            node = await SendAsync(HttpMethod.Post, path, BuildBody(includeImageConfig: true), cancel).ConfigureAwait(false);
+            try
+            {
+                node = await SendAsync(HttpMethod.Post, path, BuildBody(includeImageConfig: true), cancel).ConfigureAwait(false);
+            }
+            catch (AiException ex) when (hasExtras && options.Task is null && RejectsExtras(ex))
+            {
+                // Modelo/gateway sem os recursos do Nano Banana 3: o pedido de sempre (a composicao local continua garantindo a mascara).
+                node = await SendAsync(HttpMethod.Post, path, BuildBody(includeImageConfig: true, extras: false), cancel).ConfigureAwait(false);
+            }
         }
-        catch (AiException ex) when (ex.Status == 400
+        catch (AiException ex) when (ex.Status == 400 && options.Task is null
             && (!string.IsNullOrEmpty(aspectRatio) || !string.IsNullOrEmpty(imageSize))
             && (ex.Message.Contains("aspect", StringComparison.OrdinalIgnoreCase)
                 || ex.Message.Contains("image_config", StringComparison.OrdinalIgnoreCase)
@@ -188,7 +245,7 @@ public sealed class AiClient : IAiGateway, IDisposable
                 || ex.Message.Contains("imageSize", StringComparison.OrdinalIgnoreCase)))
         {
             // Alguns modelos/gateways nao suportam imageConfig (aspectRatio/imageSize): repete sem esse bloco.
-            node = await SendAsync(HttpMethod.Post, path, BuildBody(includeImageConfig: false), cancel).ConfigureAwait(false);
+            node = await SendAsync(HttpMethod.Post, path, BuildBody(includeImageConfig: false, extras: false), cancel).ConfigureAwait(false);
         }
         return ParseImage(node);
     }
@@ -645,7 +702,36 @@ public sealed class AiClient : IAiGateway, IDisposable
         return new ImageResult(bytes, mime, text.Length > 0 ? text.ToString() : null);
     }
 
+    /// <summary>Tentativas quando o Google pede para verificar uma das contas (o gateway passa para a proxima conta).</summary>
+    public const int AccountValidationAttempts = 3;
+
+    /// <summary>"Verify your account to continue" (VALIDATION_REQUIRED): a conta usada precisa ser confirmada no Google.</summary>
+    public static bool IsAccountValidation(AiException error) =>
+        error.Status == 403
+        && (error.Message.Contains("Verify your account", StringComparison.OrdinalIgnoreCase)
+            || error.Message.Contains("VALIDATION_REQUIRED", StringComparison.OrdinalIgnoreCase));
+
+    public const string AccountValidationMessage =
+        "O Google pediu para verificar uma das contas conectadas (\"Verify your account to continue\") e nenhuma outra conta conseguiu atender. "
+        + "Entre nessa conta do Google no navegador (gemini.google.com ou Antigravity) e conclua a verificação, ou desconecte-a em Configurar IA.";
+
     private async Task<JsonNode?> SendAsync(HttpMethod method, string path, JsonNode? body, CancellationToken cancel)
+    {
+        // O gateway 8.1.19 nao troca de conta quando o Google pede verificacao, mas marca a conta e usa outra no pedido seguinte.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await SendOnceAsync(method, path, body, cancel).ConfigureAwait(false);
+            }
+            catch (AiException error) when (IsAccountValidation(error))
+            {
+                if (attempt >= AccountValidationAttempts) throw new AiException(AccountValidationMessage, error.Status);
+            }
+        }
+    }
+
+    private async Task<JsonNode?> SendOnceAsync(HttpMethod method, string path, JsonNode? body, CancellationToken cancel)
     {
         using var request = new HttpRequestMessage(method, path);
         if (body is not null) request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");

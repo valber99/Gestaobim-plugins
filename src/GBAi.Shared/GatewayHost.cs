@@ -19,13 +19,13 @@ public sealed class GatewayException(string message) : Exception(message);
 /// <summary>A versao do CLIProxyAPI que o Gestao BIM aceita. Trocar de versao exige trocar estes valores (e revisar).</summary>
 public static class ProxyPin
 {
-    public const string Version = "8.1.1";
+    public const string Version = "8.1.19";
 
-    /// <summary>SHA-256 do cli-proxy-api.exe da release v8.1.1 (windows_amd64). Conferido antes de cada inicio.</summary>
-    public const string ExeSha256 = "aa4faf13862209c94b1556236ddb193fe3608614e0d19c5a7e6b6f07db07efff";
+    /// <summary>SHA-256 do cli-proxy-api.exe da release v8.1.19 (windows_amd64). Conferido antes de cada inicio.</summary>
+    public const string ExeSha256 = "5f6f1fca3a94385874c0d5c19181a4f7531bf3333fbc191ff5d13fa957ea6237";
 
-    /// <summary>SHA-256 do CLIProxyAPI_8.1.1_windows_amd64.zip (checksums.txt da release). Conferido ao empacotar.</summary>
-    public const string ZipSha256 = "f345c06313e487e474baf03fda1e3ec8a76c26bf2e3f57f3c7dcbd60857c1b2c";
+    /// <summary>SHA-256 do CLIProxyAPI_8.1.19_windows_amd64.zip (checksums.txt da release). Conferido ao empacotar.</summary>
+    public const string ZipSha256 = "5db59b38d7f097e3392080d37176bbaacdfd0d515a6c008319ff4175102932aa";
 }
 
 /// <summary>Como entrar no gateway desta sessao do Revit.</summary>
@@ -196,6 +196,10 @@ public static class GatewayHost
                 if (health.StatusWithoutToken != 401)
                     throw new GatewayException($"O gateway respondeu {health.StatusWithoutToken} sem token (esperado 401). Ele foi encerrado.");
 
+                // Desde a 8.1.13 o gateway responde antes de registrar os modelos das contas (Antigravity etc.): um pedido logo
+                // apos subir dava "unknown provider for model". Espera cada conta ter modelos, sem travar se uma estiver quebrada.
+                WaitForAccountModels(endpoint, authDir, TimeSpan.FromSeconds(10), cancel);
+
                 _process = process;
                 AppDomain.CurrentDomain.SetData(ShareKey, new[] { endpoint.BaseUrl, endpoint.ClientToken, endpoint.ManagementKey, endpoint.Pid.ToString() });
                 return endpoint;
@@ -223,6 +227,63 @@ public static class GatewayHost
     {
         try { return mutex.WaitOne(timeout); }
         catch (AbandonedMutexException) { return true; }
+    }
+
+    /// <summary>
+    /// Provedores das contas OAuth da pasta (o arquivo comeca com o provedor: antigravity-..., codex-...) e o "owned_by" com
+    /// que os modelos dele aparecem em /v1/models.
+    /// </summary>
+    public static IReadOnlyList<string> ExpectedOwners(IEnumerable<string> authFileNames)
+    {
+        var owners = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in authFileNames)
+        {
+            var file = Path.GetFileName(name);
+            if (!file.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) continue;
+            var dash = file.IndexOf('-');
+            if (dash <= 0) continue;
+            var provider = file[..dash].ToLowerInvariant();
+            var owner = provider switch { "antigravity" => "antigravity", "codex" => "openai", "claude" => "anthropic", _ => null };
+            if (owner is not null) owners.Add(owner);
+        }
+        return owners.ToList();
+    }
+
+    /// <summary>True quando cada provedor esperado ja tem ao menos um modelo na lista.</summary>
+    public static bool AccountsReady(IEnumerable<string> expectedOwners, IEnumerable<string?> listedOwners)
+    {
+        var listed = new HashSet<string>(listedOwners.Where(o => o is not null)!, StringComparer.OrdinalIgnoreCase);
+        return expectedOwners.All(listed.Contains);
+    }
+
+    private static void WaitForAccountModels(GatewayEndpoint endpoint, string authDir, TimeSpan limit, CancellationToken cancel)
+    {
+        IReadOnlyList<string> expected;
+        try { expected = ExpectedOwners(Directory.Exists(authDir) ? Directory.GetFiles(authDir, "*.json") : []); }
+        catch (Exception) { return; }
+        if (expected.Count == 0) return;
+        var deadline = DateTime.UtcNow + limit;
+        while (DateTime.UtcNow < deadline)
+        {
+            cancel.ThrowIfCancellationRequested();
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+                using var request = new HttpRequestMessage(HttpMethod.Get, endpoint.BaseUrl + "/v1/models");
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", endpoint.ClientToken);
+                using var response = http.Send(request);
+                var json = response.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                var owners = (System.Text.Json.Nodes.JsonNode.Parse(json)?["data"] as System.Text.Json.Nodes.JsonArray ?? [])
+                    .Select(m => m?["owned_by"]?.GetValue<string>());
+                if (AccountsReady(expected, owners)) return;
+            }
+            catch (Exception) when (!cancel.IsCancellationRequested)
+            {
+                // Lista ainda indisponivel: tenta de novo ate o limite.
+            }
+            Thread.Sleep(200);
+        }
+        // Passou do limite: segue assim mesmo (uma conta vencida nao pode impedir as outras de funcionar).
     }
 
     private static bool Ping(GatewayEndpoint endpoint)

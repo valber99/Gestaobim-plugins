@@ -11,9 +11,9 @@
 param(
     [string]$Configuration = 'Release',
     [int[]]$Years = @(2025, 2026, 2027),
-    [string]$ProxyVersion = '8.1.1',
-    [string]$ProxyZipSha256 = 'f345c06313e487e474baf03fda1e3ec8a76c26bf2e3f57f3c7dcbd60857c1b2c',
-    [string]$ProxyExeSha256 = 'aa4faf13862209c94b1556236ddb193fe3608614e0d19c5a7e6b6f07db07efff'
+    [string]$ProxyVersion = '8.1.19',
+    [string]$ProxyZipSha256 = '5db59b38d7f097e3392080d37176bbaacdfd0d515a6c008319ff4175102932aa',
+    [string]$ProxyExeSha256 = '5f6f1fca3a94385874c0d5c19181a4f7531bf3333fbc191ff5d13fa957ea6237'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
