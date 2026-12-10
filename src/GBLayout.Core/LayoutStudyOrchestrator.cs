@@ -27,44 +27,24 @@ public sealed class LayoutStudyOrchestrator
             "PARTIDO ILUMINADO E FLEXÍVEL: posicione sala e quartos nas fachadas principais com janelas amplas e ventilação cruzada, inclua um cantinho de home office/estudo bem posicionado e circulação fluida sem cantos mortos."),
     ];
 
-    // Warnings que tornam a planta arquitetonicamente ruim e DEVEM ser corrigidos no loop automatico
-    private static readonly HashSet<string> CriticalWarningCodes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "W_UNREACHABLE",
-        "W_NO_ENTRANCE",
-        "W_DOOR_OFF_WALL",
-        "W_WINDOW_OFF_WALL",
-        "W_FURNITURE_OVERLAP",
-        "W_DOOR_BLOCKED",
-        "W_FURNITURE_OUTSIDE_ROOM",
-        "W_ROOM_OVERLAP",
-        "W_CLEARANCE",
-        "W_BEDROOM_NO_WINDOW",
-        "W_BATH_VIA_BEDROOM",
-        "W_ROOM_TOO_SMALL",
-        "W_CORRIDOR_NARROW",
-        "W_OPENING_OVERLAP",
-        "W_DOOR_SWING_COLLISION",
-        "W_SEAT_FACING_AWAY",
-    };
-
     private readonly IAiGateway _ai;
     private readonly ArchLangRunner _archLang;
     private readonly string _model;
     private readonly int _maxFixAttempts;
 
-    public LayoutStudyOrchestrator(IAiGateway ai, ArchLangRunner archLang, string model, int maxFixAttempts = 3)
+    public LayoutStudyOrchestrator(IAiGateway ai, ArchLangRunner archLang, string model, int maxFixAttempts = 2)
     {
         _ai = ai;
         _archLang = archLang;
         _model = model;
-        _maxFixAttempts = Math.Clamp(maxFixAttempts, 1, 4);
+        _maxFixAttempts = Math.Clamp(maxFixAttempts, 0, 4);
     }
 
     public async Task<IReadOnlyList<LayoutVariant>> GenerateStudiesAsync(
         StudyRequest request,
         IProgress<string>? progress = null,
-        CancellationToken cancel = default)
+        CancellationToken cancel = default,
+        IProgress<LayoutVariant>? variantReady = null)
     {
         progress?.Report("Carregando especificação completa do ArchLang...");
         var spec = await _archLang.GetSpecAsync(cancel).ConfigureAwait(false);
@@ -89,7 +69,7 @@ public sealed class LayoutStudyOrchestrator
             var idx = i;
             var (title, strategy) = DefaultStrategies[idx % DefaultStrategies.Length];
             tasks[idx] = GenerateSingleVariantAsync(
-                idx + 1, title, strategy, systemPrompt, request, baseArch, images, progress, cancel);
+                idx + 1, title, strategy, systemPrompt, request, baseArch, images, progress, cancel, variantReady);
         }
 
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -105,7 +85,8 @@ public sealed class LayoutStudyOrchestrator
         string? baseArch,
         IReadOnlyList<ImagePart> images,
         IProgress<string>? progress,
-        CancellationToken cancel)
+        CancellationToken cancel,
+        IProgress<LayoutVariant>? variantReady)
     {
         var variant = new LayoutVariant
         {
@@ -144,10 +125,14 @@ public sealed class LayoutStudyOrchestrator
         }
         catch (Exception ex)
         {
-            variant.ErrorMessage = ex.Message;
-            progress?.Report($"{title}: erro ({ex.Message}).");
+            variant.ErrorMessage = ex.Message.Contains("429", StringComparison.Ordinal)
+                ? $"A cota do modelo {_model} acabou por enquanto. Escolha outro modelo na lista \"Modelo\" e gere de novo. ({ex.Message})"
+                : ex.Message;
+            progress?.Report($"{title}: erro ({variant.ErrorMessage}).");
         }
 
+        // Cada estudo aparece na janela assim que fica pronto (os outros seguem gerando).
+        variantReady?.Report(variant);
         return variant;
     }
 
@@ -237,7 +222,9 @@ public sealed class LayoutStudyOrchestrator
         string bestArch = "";
         ArchCompileResult? bestCompiled = null;
         int bestPenalty = int.MaxValue;
+        int maxRooms = 0, maxFurniture = 0, stale = 0;
 
+        var retriedFirstAnswer = false;
         for (var attempt = 0; attempt <= _maxFixAttempts; attempt++)
         {
             string reply;
@@ -255,13 +242,29 @@ public sealed class LayoutStudyOrchestrator
                 // em vez de descartar o estudo inteiro.
                 break;
             }
+            catch (Exception ex) when (bestCompiled is null && !retriedFirstAnswer && !cancel.IsCancellationRequested
+                                       && !ex.Message.Contains("429", StringComparison.Ordinal)
+                                       && !ex.Message.Contains("demorou demais", StringComparison.Ordinal))
+            {
+                // A 1a resposta falhou (resposta vazia, queda do gateway): tenta de novo uma vez antes de perder a opcao.
+                // Cota estourada (429) ou tempo esgotado nao adianta repetir (seria esperar tudo de novo).
+                retriedFirstAnswer = true;
+                attempt--;
+                continue;
+            }
 
-            var errors = compiled.Diagnostics.Where(d => string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase)).ToList();
-            var critWarnings = compiled.Diagnostics.Where(d => IsCriticalWarning(d)).ToList();
-            var penalty = errors.Count * 100 + critWarnings.Count * 15 + compiled.Diagnostics.Count * 2;
-            if (!compiled.Ok) penalty += 1000;
-
-            if (penalty < bestPenalty)
+            var errors = Errors(compiled);
+            var warnings = Warnings(compiled);
+            // Uma "correcao" que apaga ambientes ou moveis some com os avisos, mas estraga o estudo: conta como piora.
+            maxRooms = Math.Max(maxRooms, compiled.Plan?.Rooms.Count ?? 0);
+            maxFurniture = Math.Max(maxFurniture, compiled.Plan?.Furniture.Count ?? 0);
+            if (bestCompiled is not null)
+                bestPenalty = Penalty(bestCompiled) + ShrinkPenalty(bestCompiled, maxRooms, maxFurniture);
+            var shrink = ShrinkPenalty(compiled, maxRooms, maxFurniture);
+            var penalty = Penalty(compiled) + shrink;
+            var improved = penalty < bestPenalty;
+            stale = improved ? 0 : stale + 1;
+            if (improved)
             {
                 bestPenalty = penalty;
                 bestReply = reply;
@@ -269,16 +272,16 @@ public sealed class LayoutStudyOrchestrator
                 bestCompiled = compiled;
             }
 
-            // So aceita de primeira se compilou limpo E nao tem warnings criticos de arquitetura
-            if (compiled.Ok && critWarnings.Count == 0)
-            {
+            // Pronto quando compila e passa no `validate --strict` sem nenhum aviso (o mesmo criterio do ArchLang).
+            if (compiled.Ok && warnings.Count == 0 && shrink == 0)
                 return (bestArch, bestCompiled!, bestReply);
-            }
 
-            if (attempt == _maxFixAttempts)
+            // Cada volta custa uma resposta inteira da IA (minutos nos modelos grandes): para depois de duas correcoes
+            // seguidas sem melhora, se ja ha uma versao que compila; sem ela, usa todas as voltas.
+            if (attempt == _maxFixAttempts || (stale >= 2 && bestCompiled is { Ok: true }))
                 break;
 
-            var fixPrompt = BuildQualityFixPrompt(compiled, errors, critWarnings);
+            var fixPrompt = BuildQualityFixPrompt(compiled, errors, warnings);
             messages.Add(new ChatMessage("assistant", reply));
             messages.Add(new ChatMessage("user", fixPrompt));
         }
@@ -286,17 +289,25 @@ public sealed class LayoutStudyOrchestrator
         return (bestArch, bestCompiled!, bestReply);
     }
 
-    private static bool IsCriticalWarning(ArchDiagnostic d)
-    {
-        if (!string.Equals(d.Severity, "warning", StringComparison.OrdinalIgnoreCase)) return false;
-        if (CriticalWarningCodes.Contains(d.Code)) return true;
-        var c = d.Code.ToUpperInvariant();
-        return c.Contains("OVERLAP") || c.Contains("UNREACHABLE") || c.Contains("BLOCKED")
-               || c.Contains("OFF_WALL") || c.Contains("OUTSIDE") || c.Contains("NO_ENTRANCE")
-               || c.Contains("NO_WINDOW") || c.Contains("CLEARANCE") || c.Contains("COLLISION");
-    }
+    private static List<ArchDiagnostic> Errors(ArchCompileResult compiled) =>
+        compiled.Diagnostics.Where(d => string.Equals(d.Severity, "error", StringComparison.OrdinalIgnoreCase)).ToList();
 
-    private static string BuildSystemPrompt(string archLangSpec)
+    private static List<ArchDiagnostic> Warnings(ArchCompileResult compiled) =>
+        compiled.Diagnostics.Where(d => string.Equals(d.Severity, "warning", StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>
+    /// Quanto pior a planta, maior: nao compilar pesa mais que tudo, depois erros e avisos do lint/validate. Todos os avisos contam
+    /// (antes o plugin so cobrava uma lista de codigos que o ArchLang nao tem, e "caminho estreito demais" passava).
+    /// </summary>
+    public static int Penalty(ArchCompileResult compiled) =>
+        (compiled.Ok ? 0 : 1000) + Errors(compiled).Count * 100 + Warnings(compiled).Count * 10;
+
+    /// <summary>Quanto a versao perdeu em relacao a mais completa da mesma opcao (ambiente sumido pesa como 6 avisos).</summary>
+    public static int ShrinkPenalty(ArchCompileResult compiled, int maxRooms, int maxFurniture) =>
+        Math.Max(0, maxRooms - (compiled.Plan?.Rooms.Count ?? 0)) * 60
+        + Math.Max(0, maxFurniture - (compiled.Plan?.Furniture.Count ?? 0)) * 5;
+
+    public static string BuildSystemPrompt(string archLangSpec)
     {
         return $$"""
             Você é um arquiteto sênior especialista em estudos preliminares de planta baixa e na linguagem ArchLang (.arch).
@@ -304,82 +315,71 @@ public sealed class LayoutStudyOrchestrator
 
             REGRAS ARQUITETÔNICAS INEGOCIÁVEIS:
             1. Responda com o código ArchLang completo dentro de um único bloco ```arch ... ```.
-            2. Comece TODO plano com cabeçalho técnico profissional:
-               `units mm`, `grid 50`, `paper A3 landscape` (ou `portrait`), `north up`, `dims auto overall`, `schedule rooms`.
-            3. CONSTRUÇÃO EM MOSAICO FECHADO (NUNCA SALAS SOLTAS):
-               - Posicione os ambientes como um retângulo ou L limpo e fechado, sem buracos nem sobreposições.
-               - Prefira `room id=...` alinhados em eixos comuns (`right-of`, `below`, `align top|bottom|left|right`) + `walls from rooms exterior 200 partition 100` (usando `{ open between sala and cozinha }` para integração).
-               - Alinhe paredes em poucos eixos comuns (múltiplos de 100mm) para leitura limpa e estruturalmente coerente.
-            4. PROPORÇÕES REALISTAS (NUNCA AMBIENTES ESQUELÉTICOS OU MINÚSCULOS):
-               - Sala de estar/jantar: largura mínima 3200mm (ideal 3600–5000mm).
-               - Cozinha: largura mínima 2200mm (ideal 2600–3500mm).
-               - Quarto solteiro/escritório: mínimo 2600x3000mm.
-               - Quarto casal/suíte: mínimo 3000x3600mm.
-               - Banheiro: mínimo 1500x2400mm (lavabo mínimo 1200x1800mm).
-               - Hall / corredor: largura mínima 1100–1200mm (nunca corredor estreito < 1000mm nem comprido demais).
-            5. ACESSO, PORTAS E JANELAS:
-               - TODA planta precisa de uma porta de entrada externa (`door on <room>.<edge> at ... width 900 swing into <room>`).
-               - TODO ambiente precisa ser acessível a partir da entrada (nenhum quarto/banheiro isolado).
-               - Banheiro social NÃO pode ser acessado apenas passando por dentro de um quarto (exceto suíte exclusiva).
-               - Todo quarto e sala DEVE ter pelo menos uma janela em parede externa (`window on <room>.<edge> width 1400`).
-               - Posicione portas perto de um canto da parede (300–600mm do canto) para sobrar parede útil para móveis, mas nunca colada no canto (< 200mm).
-            6. MOBILIÁRIO COMPLETO, ENCOSTADO NAS PAREDES E SEM COLISÃO:
-               - Use `against <room>.<edge> offset <mm> in <room>` ou `in <room> anchor <pos> flush` — isso evita móveis flutuando, atravessando paredes ou virados ao contrário!
-               - Deixe circulação livre >= 750mm entre móveis e na frente de portas.
-               - Mobílie TODOS os ambientes de forma coerente (sala: sofá + rack TV + mesa jantar; cozinha: pia + fogão + geladeira + bancada; quartos: cama + criado + guarda-roupa; banheiro: vaso + pia + box/chuveiro).
-            7. MÓVEIS EXISTENTES DO REVIT (`id=rvt_*`):
-               - Quando houver móveis com `id=rvt_<numero>` no contexto, PRESERVE exatamente o mesmo `id=rvt_<numero>` e exatamente o mesmo `size WxH` em mm. Posicione-os dentro dos ambientes corretos sem colidir com paredes ou portas.
-            8. Todos os rótulos (`label "..."`) devem estar em português claro.
+            2. Cabeçalho: `units mm`, `grid 50`, `north up`, `dims auto overall` (coordenadas e medidas múltiplas de 50). NÃO escreva `paper`, `title`, `schedule`
+               nem `legend`: a prévia mostra só a planta, e a prancha é montada depois.
+            3. AMBIENTES PRIMEIRO, EM MOSAICO FECHADO: cada ambiente é um `room id=... label "..." uses ...` encostado nos vizinhos
+               (`at (x,y)`, `right-of`, `below`, `align top|bottom|left|right`), formando um retângulo ou L sem buracos nem
+               sobreposições. Depois, `walls from rooms exterior 200 partition 100 { open between ... }` (a circulação também é um room).
+            4. PROPORÇÕES REAIS: sala ≥ 3200 mm de largura; cozinha ≥ 2200; quarto ≥ 2600x3000; suíte/casal ≥ 3000x3600;
+               banheiro ≥ 1500x2400; corredor com 1100–1200 mm de largura.
+            5. ACESSOS: uma porta de entrada externa (`door id=d_entrada on <room>.<lado> ...`); todo ambiente com porta ou vão a partir
+               da circulação; banheiro social nunca só por dentro de um quarto; o banheiro da suíte abre para a suíte.
+               Larguras de porta: entrada 900, quartos e cozinha 800–900, banheiros 800 (nunca 700: o vão livre fica estreito).
+               `against <room>.<lado>` só em parede de verdade — nunca num lado declarado em `open between`.
+               Todo quarto e a sala com janela em parede externa (`window on <room>.<lado> ...`).
+            6. CIRCULAÇÃO LIVRE (o validador mede o caminho da entrada até cada ambiente): deixe ≥ 900 mm livres entre móveis e na frente
+               de cada porta, e não ponha móvel no raio de abertura das portas.
+            7. MOBILIÁRIO: posicione por âncora (`in <room> anchor <pos> flush [inset N]`) ou encostado (`against <room>.<lado> offset N`),
+               não por coordenada solta. Cozinha sempre com `kitchen_sink` e `stove`; banheiro com `wc`, `basin` e `shower`;
+               quarto com cama e guarda-roupa; sala com sofá e mesa. Loucas e eletros de costas para a parede.
+            8. MÓVEIS EXISTENTES DO REVIT (`id=rvt_*`): preserve exatamente o mesmo `id=rvt_<numero>` e o mesmo `size WxH`.
+            9. Rótulos (`label "..."`) em português.
 
-            EXEMPLO DE PLANTA ARCHLANG DE ALTA QUALIDADE (0 ERROS, 0 WARNINGS):
+            EXEMPLO DE PLANTA QUE PASSA NO `archlang validate --strict` SEM NENHUM AVISO (nota 97%):
             ```arch
             plan "Apartamento 2 Quartos" {
               units mm
               grid 50
-              paper A3 landscape
               north up
               dims auto overall
-              schedule rooms
 
-              room id=sala     at (0,0)                  size 4600x4800 label "Sala Estar/Jantar" uses living
-              room id=cozinha  right-of sala align top   size 3000x3200 label "Cozinha"           uses kitchen
-              room id=servico  below cozinha align left  size 3000x1600 label "Área de Serviço"   uses utility
-              room id=hall     below sala align left     size 7600x1200 label "Circulação"        uses hall
-              room id=suite    below hall align left     size 3400x3600 label "Suíte Casal"       uses bedroom
-              room id=quarto2  right-of suite align top  size 2600x3600 label "Quarto 2"          uses bedroom
-              room id=banho    right-of quarto2 align top size 1600x3600 label "Banheiro Social"  uses bath
+              room id=sala    at (0,0)       size 4000x8000 label "Sala / Cozinha" uses kitchen living
+              room id=suite   at (4000,0)    size 6000x3600 label "Quarto Casal" uses bedroom
+              room id=hall    at (4000,3600) size 6000x1400 label "Circulação" uses hall
+              room id=banho   at (4000,5000) size 2400x3000 label "Banheiro" uses bath
+              room id=quarto2 right-of banho align top size 3600x3000 label "Quarto 2" uses bedroom
 
-              walls from rooms exterior 200 partition 100 {
-                open between sala and cozinha
-              }
+              walls from rooms exterior 300 partition 100 { open between hall and sala }
 
-              door id=d_entrada on hall.left at center width 900 swing into hall
-              door between hall and sala     at 1000 from sala.left    width 900 swing into sala
-              door between hall and servico  at 900  from servico.left width 800 swing into servico
-              door between hall and suite    at 600  from suite.right  width 800 swing into suite
-              door between hall and quarto2  at 600  from quarto2.left width 800 swing into quarto2
-              door between hall and banho    at 600  from banho.left   width 700 swing into banho
+              door id=d_entrada on hall.right at center width 900 hinge near start swing into hall
+              door between hall and suite   at 1000 from start width 900 swing into suite
+              door between hall and banho   at 1000 from start width 800 swing into banho
+              door between hall and quarto2 at 1000 from start width 900 swing into quarto2
 
-              window on sala.top     at 2300 from sala.left    width 1800
-              window on cozinha.top  at center                 width 1200
-              window on servico.right at center                width 1000
-              window on suite.bottom  at center                width 1500
-              window on quarto2.bottom at center               width 1400
-              window on banho.bottom  at center                width 800
+              window on sala.top width 2000
+              window on sala.left at 5500 from start width 1500
+              window on suite.top at 2600 from end width 2400
+              window on quarto2.bottom width 1400
 
-              furniture tv_unit      in sala    anchor top-left     flush inset 400 size 1800x450
-              furniture sofa         at (400,1900) size 2200x900 rotate 180 in sala
-              furniture dining_table at (2800,2600) size 1400x900 in sala
-              furniture counter      in cozinha anchor top-right    flush size 2400x600
-              furniture fridge       in cozinha anchor bottom-right flush size 650x700
-              furniture washer       in servico anchor bottom-right flush size 600x600
-              furniture double_bed   in suite   anchor bottom-left  flush inset 400 size 1600x2000
-              furniture wardrobe     in suite   anchor top-left     flush size 2000x600
-              furniture bed          in quarto2 anchor bottom-right flush inset 300 size 1000x2000
-              furniture wardrobe     in quarto2 anchor top-right    flush size 1400x600
-              furniture shower       in banho   anchor bottom-right flush size 1000x900
-              furniture wc           in banho   anchor right        flush inset 1400 size 400x650
-              furniture basin        in banho   anchor top-right    flush size 600x450
+              furniture bed      in suite anchor top-left flush inset 300 size 1800x2100 label "Cama"
+              furniture wardrobe in suite anchor top-right flush size 1200x600
+              furniture bed      in quarto2 anchor top-right flush size 1400x2000 label "Cama"
+              furniture wardrobe in quarto2 anchor bottom-left flush size 600x1200 rotate 270
+
+              furniture fridge       against wall exterior segment 3 offset 7500 size 600x700 in sala
+              furniture stove        against wall exterior segment 3 offset 5000 in sala
+              furniture kitchen_sink against wall exterior segment 3 offset 6100 in sala
+              furniture counter      against wall exterior segment 3 offset 6800 in sala
+              furniture counter      against wall exterior segment 3 offset 5500 size 400x600 in sala
+              furniture counter      against wall exterior segment 3 offset 4500 size 400x600 in sala
+              furniture sofa  at (2850,5400) size 900x2000 label "Sofá" in sala
+              furniture id=t_jantar table at (800,5800) size 1300x800 label "Mesa" in sala
+              furniture chair at (1200,5200) size 500x500 facing t_jantar in sala
+              furniture chair at (1200,6700) size 500x500 facing t_jantar in sala
+
+              furniture shower in banho anchor bottom-left flush size 900x900
+              furniture wc     against banho.bottom offset 1600 size 400x700
+              furniture basin  in banho anchor right flush size 500x600
             }
             ```
 
@@ -432,6 +432,7 @@ public sealed class LayoutStudyOrchestrator
             sb.AppendLine("Considere a(s) imagem(ns) marcada(s) como [REFERENCIA] como inspiração de distribuição espacial.");
         }
 
+        sb.AppendLine("Se for uma residência e o briefing não disser o contrário, inclua: entrada com lugar para casacos, guarda-roupa em cada quarto, área de serviço e algum armazenamento.");
         sb.AppendLine("Antes de escrever o código, garanta mentalmente que: (1) todos os quartos formam um mosaico fechado sem buracos; (2) todos os ambientes têm acesso por porta ou vão; (3) nenhum móvel colide com porta, parede ou outro móvel; (4) há janelas nas fachadas externas.");
         sb.AppendLine("Devolva o arquivo `.arch` completo dentro de um único bloco ```arch ... ```.");
         return sb.ToString();
@@ -440,53 +441,40 @@ public sealed class LayoutStudyOrchestrator
     private static string BuildQualityFixPrompt(
         ArchCompileResult compiled,
         List<ArchDiagnostic> errors,
-        List<ArchDiagnostic> critWarnings)
+        List<ArchDiagnostic> warnings)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("O compilador e o validador arquitetônico do ArchLang encontraram problemas que deixam a planta ruim. Corrija TODOS os itens abaixo e devolva o `.arch` completo e corrigido em ```arch ... ```:");
+        sb.AppendLine("O compilador e o `validate --strict` do ArchLang encontraram os problemas abaixo. Corrija TODOS e devolva o `.arch` completo em ```arch ... ```.");
+        sb.AppendLine("Cada item traz o código, a linha e a correção que o próprio ArchLang sugere (`Fix`).");
         sb.AppendLine();
 
-        if (errors.Count > 0)
+        void List(string title, IEnumerable<ArchDiagnostic> items, int max)
         {
-            sb.AppendLine("ERROS DE COMPILAÇÃO (obrigatório corrigir):");
-            foreach (var d in errors.Take(10))
+            var list = items.ToList();
+            if (list.Count == 0) return;
+            sb.AppendLine(title);
+            foreach (var d in list.Take(max))
             {
                 sb.AppendLine($"- [{d.Code}] linha {d.Line}: {d.Message}");
                 if (!string.IsNullOrWhiteSpace(d.Fix))
                     sb.AppendLine($"  Fix: {d.Fix}");
             }
+            if (list.Count > max) sb.AppendLine($"- … e mais {list.Count - max} do mesmo tipo.");
             sb.AppendLine();
         }
 
-        if (critWarnings.Count > 0)
-        {
-            sb.AppendLine("PROBLEMAS CRÍTICOS DE LAYOUT / LINT (obrigatório corrigir):");
-            foreach (var d in critWarnings.Take(12))
-            {
-                sb.AppendLine($"- [{d.Code}] linha {d.Line}: {d.Message}");
-                if (!string.IsNullOrWhiteSpace(d.Fix))
-                    sb.AppendLine($"  Fix: {d.Fix}");
-            }
-            sb.AppendLine();
-        }
+        List("ERROS (a planta não compila sem corrigir):", errors, 10);
+        List("AVISOS DO VALIDADOR (circulação, acessos, janelas, móveis):", warnings, 15);
 
         if (compiled.Suggestions.Count > 0)
         {
-            sb.AppendLine("SUGESTÕES DO ARCHLANG (`archlang suggest`) para portas/janelas faltantes:");
+            sb.AppendLine("Portas e janelas que o `archlang suggest` propõe (pode colar):");
             foreach (var s in compiled.Suggestions.Take(6))
                 sb.AppendLine($"- {s}");
             sb.AppendLine();
         }
 
-        if (compiled.TasteScore.HasValue && compiled.TasteScore < 75 && compiled.TasteAdvice.Count > 0)
-        {
-            sb.AppendLine($"NOTA ARQUITETÔNICA ATUAL: {compiled.TasteScore:0}% — melhorias recomendadas:");
-            foreach (var a in compiled.TasteAdvice.Take(4))
-                sb.AppendLine($"- {a}");
-            sb.AppendLine();
-        }
-
-        if (errors.Count == 0 && critWarnings.Count == 0)
+        if (errors.Count == 0 && warnings.Count == 0)
         {
             if (!string.IsNullOrWhiteSpace(compiled.ErrorOutput))
                 sb.AppendLine(compiled.ErrorOutput);
@@ -494,7 +482,9 @@ public sealed class LayoutStudyOrchestrator
                 sb.AppendLine("O código não gerou planta (nenhum diagnóstico retornado). Confira se a resposta tem um único bloco ```arch com `plan \"...\" { ... }` completo e com as chaves fechadas.");
         }
 
-        sb.AppendLine("Reescreva o `.arch` corrigindo todos os problemas acima, mantendo proporções reais e móveis encostados nas paredes sem sobreposição.");
+        // A nota de "gosto" do `score` nao entra aqui de proposito: o ArchLang diz para nao iterar nela (so mostra ao usuario).
+        sb.AppendLine("Mantenha o partido, TODOS os ambientes, os móveis e as dimensões que já estão certos; mexa só no necessário para zerar os itens acima.");
+        sb.AppendLine("Não apague ambientes nem móveis para sumir com um aviso: mova, gire ou redimensione.");
         return sb.ToString();
     }
 

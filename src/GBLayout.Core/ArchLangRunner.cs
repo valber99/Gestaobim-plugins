@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -19,52 +18,70 @@ public sealed record ArchLangStatus(
     string? InstalledVersion,
     string InstallDir,
     string? NodePath,
-    string? CliScriptPath);
-
-public sealed record ArchLangUpdateInfo(
-    string? InstalledVersion,
-    string? LatestVersion,
-    bool UpdateAvailable,
-    string? Error);
+    string? CliScriptPath,
+    bool Bundled = false);
 
 /// <summary>
-/// Executa e atualiza o compilador @chanmeng666/archlang.
-/// Fica instalado em %APPDATA%\GestaoBIM\Layout\archlang para ser atualizado com 1 clique sem recompilar o plugin.
+/// Executa o compilador @chanmeng666/archlang. Ele vem no instalador do Gestao BIM, numa versao fixa e com um Node portatil,
+/// em %APPDATA%\GestaoBIM\Toolsrchlang: o usuario nao instala Node nem atualiza nada (a versao sobe junto com o plugin).
+/// Uma instalacao antiga feita pelo botao "Atualizar ArchLang" (%APPDATA%\GestaoBIM\Layoutrchlang) so e usada se o
+/// pacote nao estiver la.
 /// </summary>
 public sealed class ArchLangRunner
 {
     public const string PackageName = "@chanmeng666/archlang";
-    private const string NpmLatestUrl = "https://registry.npmjs.org/@chanmeng666/archlang/latest";
+
+    /// <summary>Versao do ArchLang que vai no instalador (o build/package-ia.ps1 le esta linha).</summary>
+    public const string BundledVersion = "1.72.1";
+
+    public const string MissingMessage =
+        @"O ArchLang do GB Layout não foi encontrado em %APPDATA%\GestaoBIM\Tools\archlang. Feche o Revit e rode de novo o instalador do Gestão BIM.";
+
     private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
     private readonly string _homeDir;
+    private readonly string _toolsDir;
     private string? _cachedSpecVersion;
     private string? _cachedSpecText;
 
-    public ArchLangRunner(string? homeDir = null)
+    public ArchLangRunner(string? homeDir = null, string? toolsDir = null)
     {
         var envHome = Environment.GetEnvironmentVariable("GB_LAYOUT_HOME");
+        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         _homeDir = !string.IsNullOrWhiteSpace(homeDir)
             ? homeDir
             : !string.IsNullOrWhiteSpace(envHome)
                 ? envHome
-                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GestaoBIM", "Layout");
+                : Path.Combine(appData, "GestaoBIM", "Layout");
+        var envTools = Environment.GetEnvironmentVariable("GB_ARCHLANG_DIR");
+        _toolsDir = !string.IsNullOrWhiteSpace(toolsDir)
+            ? toolsDir
+            : !string.IsNullOrWhiteSpace(envTools)
+                ? envTools
+                : Path.Combine(appData, "GestaoBIM", "Tools", "archlang");
     }
 
     public string HomeDir => _homeDir;
-    public string ArchLangDir => Path.Combine(_homeDir, "archlang");
+    public string BundledDir => _toolsDir;
+    public string ArchLangDir => File.Exists(BundledCli) ? _toolsDir : LegacyDir;
     public string CliScriptPath => Path.Combine(ArchLangDir, "node_modules", "@chanmeng666", "archlang", "dist", "cli.js");
     public string PackageJsonPath => Path.Combine(ArchLangDir, "node_modules", "@chanmeng666", "archlang", "package.json");
+    private string LegacyDir => Path.Combine(_homeDir, "archlang");
+    private string BundledCli => Path.Combine(_toolsDir, "node_modules", "@chanmeng666", "archlang", "dist", "cli.js");
+    private string BundledNode => Path.Combine(_toolsDir, "node.exe");
+
+    /// <summary>Node que roda o ArchLang: o do pacote, se houver; senao o do sistema (instalacoes antigas e desenvolvimento).</summary>
+    public string? NodePath => File.Exists(BundledNode) && File.Exists(BundledCli) ? BundledNode : FindExecutable("node.exe", "node");
 
     public ArchLangStatus GetStatus()
     {
-        var nodePath = FindExecutable("node.exe", "node");
+        var nodePath = NodePath;
         string? nodeVer = null;
         if (nodePath is not null)
         {
             try
             {
-                var (code, stdout, _) = RunProcessSync(nodePath, "-v", _homeDir, 5000);
+                var (code, stdout, _) = RunProcessSync(nodePath, "-v", Path.GetTempPath(), 5000);
                 if (code == 0) nodeVer = stdout.Trim();
             }
             catch (Exception) { }
@@ -89,62 +106,15 @@ public sealed class ArchLangRunner
             InstalledVersion: installedVer,
             InstallDir: ArchLangDir,
             NodePath: nodePath,
-            CliScriptPath: installed ? CliScriptPath : null);
+            CliScriptPath: installed ? CliScriptPath : null,
+            Bundled: File.Exists(BundledCli));
     }
 
-    public async Task<ArchLangUpdateInfo> CheckForUpdatesAsync(CancellationToken cancel = default)
-    {
-        var status = GetStatus();
-        try
-        {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("GestaoBIM-GBLayout/0.1");
-            var json = await http.GetStringAsync(NpmLatestUrl, cancel).ConfigureAwait(false);
-            var latest = JsonNode.Parse(json)?["version"]?.GetValue<string>();
-            var hasUpdate = !string.IsNullOrWhiteSpace(latest)
-                && !string.Equals(status.InstalledVersion, latest, StringComparison.OrdinalIgnoreCase);
-            return new ArchLangUpdateInfo(status.InstalledVersion, latest, hasUpdate, null);
-        }
-        catch (Exception ex)
-        {
-            return new ArchLangUpdateInfo(status.InstalledVersion, null, false, ex.Message);
-        }
-    }
-
-    /// <summary>
-    /// Instala ou atualiza @chanmeng666/archlang@latest na pasta gerenciada do plugin.
-    /// </summary>
-    public async Task<ArchLangStatus> InstallOrUpdateAsync(IProgress<string>? progress = null, CancellationToken cancel = default)
-    {
-        var npmPath = FindExecutable("npm.cmd", "npm");
-        if (npmPath is null)
-            throw new InvalidOperationException(
-                "Node.js / npm não encontrado nesta máquina. Instale o Node.js LTS (https://nodejs.org) e clique novamente em \"Instalar / Atualizar ArchLang\".");
-
-        Directory.CreateDirectory(ArchLangDir);
-        var pkgFile = Path.Combine(ArchLangDir, "package.json");
-        if (!File.Exists(pkgFile))
-        {
-            await File.WriteAllTextAsync(pkgFile, """{"name":"gblayout-archlang","private":true}""", Utf8NoBom, cancel).ConfigureAwait(false);
-        }
-
-        progress?.Report("Baixando e instalando @chanmeng666/archlang@latest e renderizador PNG (@resvg/resvg-js)...");
-        var (code, stdout, stderr) = await RunProcessAsync(
-            npmPath,
-            $"install --no-audit --no-fund --save {PackageName}@latest @resvg/resvg-js",
-            ArchLangDir,
-            timeoutMs: 180_000,
-            cancel: cancel).ConfigureAwait(false);
-
-        if (code != 0)
-            throw new InvalidOperationException($"Falha ao instalar/atualizar ArchLang (código {code}):\n{stderr}\n{stdout}".Trim());
-
-        _cachedSpecVersion = null;
-        _cachedSpecText = null;
-        var updated = GetStatus();
-        progress?.Report($"ArchLang {updated.InstalledVersion ?? "atualizado"} pronto.");
-        return updated;
-    }
+    /// <summary>Texto curto para o cabecalho da janela ("ArchLang 1.72.1" ou o motivo de nao estar pronto).</summary>
+    public static string Describe(ArchLangStatus status) =>
+        !status.InstalledLocally ? "ArchLang não encontrado — reinstale o Gestão BIM"
+        : !status.NodeAvailable ? "ArchLang sem o Node — reinstale o Gestão BIM"
+        : $"ArchLang {status.InstalledVersion ?? "?"}";
 
     /// <summary>
     /// Retorna a especificacao LLM da versao instalada do ArchLang (`archlang spec`),
@@ -156,7 +126,7 @@ public sealed class ArchLangRunner
         if (_cachedSpecText is not null && _cachedSpecVersion == status.InstalledVersion)
             return _cachedSpecText;
 
-        var specFile = Path.Combine(ArchLangDir, "node_modules", "@chanmeng666", "archlang", "spec.llm.md");
+        var specFile = Path.Combine(Path.GetDirectoryName(PackageJsonPath)!, "spec.llm.md");
         if (File.Exists(specFile))
         {
             _cachedSpecText = await File.ReadAllTextAsync(specFile, Encoding.UTF8, cancel).ConfigureAwait(false);
@@ -199,10 +169,16 @@ public sealed class ArchLangRunner
 
             await File.WriteAllTextAsync(archPath, cleanSource, Utf8NoBom, cancel).ConfigureAwait(false);
 
-            // 1) Aplica correcoes mecanicas seguras do proprio ArchLang antes de compilar
+            // 1) Correcoes mecanicas do proprio ArchLang antes de compilar: `fix` (as sugestoes "machine-applicable" dos
+            //    diagnosticos) e `repair` (tira moveis de dentro das paredes e vira loucas/eletros de costas para a parede).
+            //    O repair grava em outro arquivo: com -o igual a entrada ele nao muda nada.
             if (autoFix)
             {
                 await RunArchLangAsync($"fix \"{archPath}\" --json", workDir, 15_000, cancel).ConfigureAwait(false);
+                var repairedPath = Path.Combine(workDir, "plan.repaired.arch");
+                var repair = await RunArchLangAsync($"repair \"{archPath}\" -o \"{repairedPath}\" --json", workDir, 15_000, cancel).ConfigureAwait(false);
+                if (repair.ExitCode == 0 && File.Exists(repairedPath) && new FileInfo(repairedPath).Length > 0)
+                    File.Copy(repairedPath, archPath, overwrite: true);
                 cleanSource = StripBom(await File.ReadAllTextAsync(archPath, Encoding.UTF8, cancel).ConfigureAwait(false)).Trim();
             }
 
@@ -229,33 +205,25 @@ public sealed class ArchLangRunner
 
             if (svgRun.ExitCode == 0)
             {
-                // 3) Renderiza PNG de alta nitidez (usa @resvg/resvg-js instalado na pasta do ArchLang)
-                var pngRun = await RunArchLangAsync($"compile \"{archPath}\" -f png -o \"{pngPath}\" -w 1200{themeArg} --json", workDir, 30_000, cancel).ConfigureAwait(false);
-                if (pngRun.ExitCode == 0 && File.Exists(pngPath))
-                    pngBytes = await File.ReadAllBytesAsync(pngPath, cancel).ConfigureAwait(false);
+                // 3) As outras saidas leem o mesmo .arch e gravam arquivos diferentes: rodam juntas (antes eram 7 em fila).
+                //    `validate --strict` ja inclui o lint.
+                var pngTask = RunArchLangAsync($"compile \"{archPath}\" -f png -o \"{pngPath}\" -w 1600{themeArg} --json", workDir, 45_000, cancel);
+                var jsonTask = RunArchLangAsync($"compile \"{archPath}\" -f json -o \"{jsonPath}\" --json", workDir, 30_000, cancel);
+                var descTask = RunArchLangAsync($"describe \"{archPath}\" --json", workDir, 30_000, cancel);
+                var valTask = RunArchLangAsync($"validate \"{archPath}\" --strict --json", workDir, 30_000, cancel);
+                var sugTask = RunArchLangAsync($"suggest \"{archPath}\" --json", workDir, 15_000, cancel);
+                var scoreTask = RunArchLangAsync($"score \"{archPath}\" --taste generic --json", workDir, 15_000, cancel);
+                await Task.WhenAll(pngTask, jsonTask, descTask, valTask, sugTask, scoreTask).ConfigureAwait(false);
 
-                // 4) Plan JSON + Describe + Lint + Validate
-                var jsonRun = await RunArchLangAsync($"compile \"{archPath}\" -f json -o \"{jsonPath}\" --json", workDir, 30_000, cancel).ConfigureAwait(false);
+                if (pngTask.Result.ExitCode == 0 && File.Exists(pngPath))
+                    pngBytes = await File.ReadAllBytesAsync(pngPath, cancel).ConfigureAwait(false);
                 if (File.Exists(jsonPath))
                     planJson = await File.ReadAllTextAsync(jsonPath, Encoding.UTF8, cancel).ConfigureAwait(false);
-
-                var descRun = await RunArchLangAsync($"describe \"{archPath}\" --json", workDir, 30_000, cancel).ConfigureAwait(false);
-                if (descRun.ExitCode == 0 && !string.IsNullOrWhiteSpace(descRun.Stdout))
-                    describeJson = descRun.Stdout;
-
-                var valRun = await RunArchLangAsync($"validate \"{archPath}\" --strict --json", workDir, 30_000, cancel).ConfigureAwait(false);
-                ParseDiagnostics(valRun.Stdout, diagnostics);
-
-                var lintRun = await RunArchLangAsync($"lint \"{archPath}\" --json", workDir, 30_000, cancel).ConfigureAwait(false);
-                ParseDiagnostics(lintRun.Stdout, diagnostics);
-
-                // 5) Sugestoes de portas/janelas caso haja warnings de alcance/iluminacao
-                var sugRun = await RunArchLangAsync($"suggest \"{archPath}\" --json", workDir, 15_000, cancel).ConfigureAwait(false);
-                ParseSuggestions(sugRun.Stdout, suggestions);
-
-                // 6) Score arquitetonico (0..100%) + conselhos A_*
-                var scoreRun = await RunArchLangAsync($"score \"{archPath}\" --taste generic --json", workDir, 15_000, cancel).ConfigureAwait(false);
-                ParseScore(scoreRun.Stdout, out tasteScore, tasteAdvice);
+                if (descTask.Result.ExitCode == 0 && !string.IsNullOrWhiteSpace(descTask.Result.Stdout))
+                    describeJson = descTask.Result.Stdout;
+                ParseDiagnostics(valTask.Result.Stdout, diagnostics);
+                ParseSuggestions(sugTask.Result.Stdout, suggestions);
+                ParseScore(scoreTask.Result.Stdout, out tasteScore, tasteAdvice);
 
                 if (!string.IsNullOrWhiteSpace(planJson))
                 {
@@ -331,18 +299,10 @@ public sealed class ArchLangRunner
 
     private async Task<(int ExitCode, string Stdout, string Stderr)> RunArchLangAsync(string arguments, string workingDir, int timeoutMs, CancellationToken cancel)
     {
-        // So localiza o node (sem rodar `node -v`): o CompileAsync chama isto ~9 vezes por estudo.
-        var nodePath = FindExecutable("node.exe", "node")
-            ?? throw new InvalidOperationException("Node.js não encontrado. Instale o Node.js LTS (https://nodejs.org) e depois clique em \"Instalar ArchLang\".");
-
-        if (File.Exists(CliScriptPath))
-            return await RunProcessAsync(nodePath, $"\"{CliScriptPath}\" {arguments}", workingDir, timeoutMs, cancel).ConfigureAwait(false);
-
-        var npxPath = FindExecutable("npx.cmd", "npx");
-        if (npxPath is null)
-            throw new InvalidOperationException("ArchLang não está instalado localmente e npx não foi encontrado. Clique em \"Instalar / Atualizar ArchLang\".");
-
-        return await RunProcessAsync(npxPath, $"-y {PackageName} {arguments}", workingDir, Math.Max(timeoutMs, 60_000), cancel).ConfigureAwait(false);
+        var cli = CliScriptPath;
+        var nodePath = NodePath;
+        if (!File.Exists(cli) || nodePath is null) throw new InvalidOperationException(MissingMessage);
+        return await RunProcessAsync(nodePath, $"\"{cli}\" {arguments}", workingDir, timeoutMs, cancel).ConfigureAwait(false);
     }
 
     /// <summary>

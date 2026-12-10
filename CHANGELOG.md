@@ -5,6 +5,20 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## Não publicado — GB Layout revisado
+
+### Mudado
+- **ArchLang incluído no instalador**: o compilador de plantas (ArchLang 1.72.1) vem com o Gestão BIM, junto com um Node.js portátil, em `%APPDATA%\GestaoBIM\Tools\archlang`. O usuário não instala Node nem clica em "Atualizar ArchLang" — o botão saiu; a versão sobe com o plugin.
+- **Estudos mais limpos**: o plugin agora cobra da IA *todos* os avisos do `archlang validate --strict` (antes cobrava uma lista de códigos que o ArchLang não tem, e "passagem estreita" ou "porta bloqueada" passavam). O ArchLang roda `fix` e `repair` sozinho antes de conferir.
+- **Mais rápido**: as conferências do ArchLang rodam em paralelo, e a correção pela IA tem no máximo 2 voltas (antes 3), com a melhor versão guardada entre elas.
+- **Prévia só da planta**: sem carimbo e tabela de ambientes, a planta ocupa a imagem toda. O exemplo que a IA recebe passou a ser uma planta que não tem nenhum aviso.
+- **Cada opção aparece quando fica pronta**, sem esperar as outras; cancelar mantém as que já saíram.
+
+### Corrigido
+- Uma "correção" da IA que apagava ambientes ou móveis para sumir com os avisos podia ganhar da planta completa; agora conta como piora.
+- Se a primeira resposta da IA vier vazia, o estudo tenta de novo uma vez em vez de sair com erro. Cota esgotada (429) mostra qual modelo acabou e pede para escolher outro.
+- O tempo de espera pela IA subiu de 5 para 10 minutos (vale para todos os plugins): uma planta completa num modelo "high" passava do limite.
+
 ## 0.6.1 — ferramentas do Nano Banana 3 no GB Render
 
 ### Adicionado

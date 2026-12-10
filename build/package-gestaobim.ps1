@@ -57,6 +57,10 @@ CLIProxyAPI $(Get-Content (Join-Path $root 'src\GBAi.Shared\GatewayHost.cs') | S
   https://github.com/router-for-me/CLIProxyAPI  -  licenca MIT (texto completo em tools\cliproxyapi\LICENSE-CLIProxyAPI.txt,
   instalado em %APPDATA%\GestaoBIM\Tools\cliproxyapi). Gateway local de IA do GB Cotas e do GB Render.
 
+ArchLang $(Get-Content (Join-Path $root 'src\GBLayout.Core\ArchLangRunner.cs') | Select-String 'BundledVersion = "([^"]+)"' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Select-Object -First 1) (GB Layout)
+  https://github.com/chanmeng666/archlang  -  licenca MIT. Vai com o Node.js (https://nodejs.org, licenca MIT, texto em
+  tools\archlang\LICENSE-Node.txt) e o @resvg/resvg-js (MPL-2.0), instalados em %APPDATA%\GestaoBIM\Tools\archlang.
+
 cadcraft-cli (GB DWG Export)
   https://github.com/storytold/cadcraft  -  MIT ou Apache-2.0 (avisos em tools\cadcraft).
 
@@ -70,7 +74,8 @@ foreach ($required in 'GBMaterialStudio.addin', 'GBDwgExport.addin', 'GBFamilias
                       'tools\gbfam\gbfam.exe', 'tools\cadcraft', '2025\GBFamilias\GBFamilias.dll', '2027\GBMaterialStudio\GBMaterialStudio.dll', '2026\GBDwgExport\GBDwgExport.dll',
                       'GBCotas.addin', 'GBRender.addin', 'GBLayout.addin', 'tools\cliproxyapi\cli-proxy-api.exe', 'tools\cliproxyapi\LICENSE-CLIProxyAPI.txt', 'THIRD-PARTY.txt',
                       '2025\GBCotas\GBCotas.dll', '2026\GBCotas\GBCotas.dll', '2027\GBCotas\GBCotas.dll', '2025\GBRender\GBRender.dll', '2026\GBRender\GBRender.dll', '2027\GBRender\GBRender.dll',
-                      '2025\GBLayout\GBLayout.dll', '2026\GBLayout\GBLayout.dll', '2027\GBLayout\GBLayout.dll') {
+                      '2025\GBLayout\GBLayout.dll', '2026\GBLayout\GBLayout.dll', '2027\GBLayout\GBLayout.dll',
+                      'tools\archlang\node.exe', 'tools\archlang\node_modules\@chanmeng666\archlang\dist\cli.js', 'tools\archlang\LICENSE-Node.txt') {
     if (-not (Test-Path (Join-Path $stage $required))) { throw "Falta no pacote: $required" }
 }
 if (@(Get-ChildItem $stage -Recurse -Filter *.rfa).Count -gt 0) { throw 'O pacote nao deve levar arquivos .rfa (o servidor entrega as familias).' }
@@ -89,6 +94,8 @@ O QUE VEM NESTE INSTALADOR
     so por regras; com IA, ela sugere quais cadeias criar e o plugin confere tudo antes de cotar.
   - GB Render: gera o render da vista 3D aberta com IA a partir de quatro camadas alinhadas (clay, cores por elemento,
     profundidade e fundo) e de um manifesto com o que esta na cena. Pede para editar so uma parte da imagem.
+  - GB Layout: estudos rapidos de layout com IA (do briefing, da planta do Revit, de imagem/PDF ou DWG), conferidos
+    pelo ArchLang, refinados pelo chat e aplicados no Revit. O ArchLang e o Node.js ja vem neste instalador.
   Tudo aparece na aba "Gestao BIM" do Revit. O botao "Sobre" (painel Geral) mostra a versao e avisa de versao nova.
 
 INSTALAR

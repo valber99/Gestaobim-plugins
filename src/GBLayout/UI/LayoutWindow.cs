@@ -39,7 +39,6 @@ public sealed class LayoutWindow : Window
 
     // Header / ArchLang status
     private readonly TextBlock _archVersionLabel = new() { Foreground = AiUi.HeaderSub, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Button _updateArchBtn;
 
     // Entrada e briefing
     private readonly ComboBox _sourceCombo = new() { Margin = new Thickness(0, 4, 0, 6) };
@@ -109,10 +108,6 @@ public sealed class LayoutWindow : Window
         MinHeight = 680;
         Background = AiUi.WindowBg;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-
-        _updateArchBtn = AiUi.SecondaryButton("Instalar / Atualizar ArchLang");
-        _updateArchBtn.Margin = new Thickness(10, 0, 0, 0);
-        _updateArchBtn.Click += async (_, _) => await UpdateArchLangAsync();
 
         _captureRevitBtn = AiUi.SecondaryButton("Capturar planta ativa do Revit");
         _captureRevitBtn.Click += (_, _) => CaptureActiveRevitPlan();
@@ -215,9 +210,8 @@ public sealed class LayoutWindow : Window
 
         var rightHeader = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
         rightHeader.Children.Add(_archVersionLabel);
-        rightHeader.Children.Add(_updateArchBtn);
         var cfgBtn = AiUi.SecondaryButton("Configurar IA");
-        cfgBtn.Margin = new Thickness(8, 0, 0, 0);
+        cfgBtn.Margin = new Thickness(12, 0, 0, 0);
         cfgBtn.Click += async (_, _) =>
         {
             AiSettingsWindow.ShowDialog();
@@ -495,12 +489,40 @@ public sealed class LayoutWindow : Window
         }
     }
 
+    /// <summary>Quantas opcoes a geracao em andamento vai devolver (as que faltam aparecem como "gerando").</summary>
+    private int _generatingSlots;
+
     private void RenderVariantCards()
     {
         _cardsGrid.Children.Clear();
-        for (var i = 0; i < _variants.Count && i < 4; i++)
+        var slots = Math.Min(4, Math.Max(_variants.Count, _generatingSlots));
+        for (var i = 0; i < slots; i++)
         {
-            var v = _variants[i];
+            var v = _variants.FirstOrDefault(x => x.Index == i + 1) ?? (_generatingSlots == 0 && i < _variants.Count ? _variants[i] : null);
+            if (v is null)
+            {
+                var pending = new Border
+                {
+                    Background = Brushes.White,
+                    BorderBrush = AiUi.CardBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Margin = new Thickness(5),
+                    Padding = new Thickness(12),
+                    Child = new TextBlock
+                    {
+                        Text = $"Opção {i + 1}\n\nGerando e conferindo no ArchLang…\nAparece aqui assim que ficar pronta.",
+                        Foreground = AiUi.MutedFg,
+                        TextAlignment = TextAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextWrapping = TextWrapping.Wrap,
+                    },
+                };
+                Grid.SetRow(pending, i / 2);
+                Grid.SetColumn(pending, i % 2);
+                _cardsGrid.Children.Add(pending);
+                continue;
+            }
             var dock = new DockPanel();
 
             var top = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -904,45 +926,12 @@ public sealed class LayoutWindow : Window
     {
         // GetStatus roda `node -v` (ate 5 s): fora da thread da interface para a janela nao congelar ao abrir.
         var st = await Task.Run(() => _archLang.GetStatus());
-        if (st.InstalledLocally)
-        {
-            _archVersionLabel.Text = $"ArchLang v{st.InstalledVersion ?? "?"} · Node {st.NodeVersion ?? "OK"}";
-            _updateArchBtn.Content = "Atualizar ArchLang";
-            _updateArchBtn.ToolTip = "Baixa a versão mais nova do @chanmeng666/archlang (precisa de internet).";
-        }
-        else if (st.NodeAvailable)
-        {
-            _archVersionLabel.Text = $"ArchLang não instalado · Node {st.NodeVersion ?? "OK"}";
-            _updateArchBtn.Content = "Instalar ArchLang";
-            _updateArchBtn.ToolTip = "Instala o @chanmeng666/archlang em %APPDATA%\\GestaoBIM\\Layout (precisa de internet).";
-        }
-        else
-        {
-            _archVersionLabel.Text = "Node.js não encontrado — instale o Node.js LTS";
-            _updateArchBtn.Content = "Instalar ArchLang";
-            _updateArchBtn.ToolTip = "Instale antes o Node.js LTS (https://nodejs.org); depois clique aqui.";
-        }
-    }
-
-    private async Task UpdateArchLangAsync()
-    {
-        _updateArchBtn.IsEnabled = false;
-        SetStatus("Instalando a versão mais nova do @chanmeng666/archlang…", StatusKind.Info, busy: true);
-        try
-        {
-            var progress = new Progress<string>(m => SetStatus(m, StatusKind.Info, busy: true));
-            var st = await _archLang.InstallOrUpdateAsync(progress);
-            await RefreshArchLangStatusAsync();
-            SetStatus($"ArchLang v{st.InstalledVersion ?? "?"} pronto.", StatusKind.Ok);
-        }
-        catch (Exception ex)
-        {
-            SetStatus(ex.Message, StatusKind.Error);
-        }
-        finally
-        {
-            _updateArchBtn.IsEnabled = true;
-        }
+        _archVersionLabel.Text = ArchLangRunner.Describe(st);
+        _archVersionLabel.ToolTip = st.InstalledLocally
+            ? $"Compilador de plantas que vem com o Gestão BIM ({st.InstallDir}). Ele é atualizado junto com o plugin."
+            : ArchLangRunner.MissingMessage;
+        if (!st.InstalledLocally || !st.NodeAvailable)
+            SetStatus(ArchLangRunner.MissingMessage, StatusKind.Error);
     }
 
     private async Task LoadAiModelsAsync()
@@ -1037,9 +1026,23 @@ public sealed class LayoutWindow : Window
                 VariantCount: count,
                 Theme: "presentation");
 
-            var progress = new Progress<string>(m => SetStatus(m, StatusKind.Info, busy: true));
-            var results = await orchestrator.GenerateStudiesAsync(request, progress, _cts.Token);
+            var started = DateTime.Now;
+            var progress = new Progress<string>(m => SetStatus($"{m}\n({(DateTime.Now - started).TotalMinutes:0.0} min — modelos maiores levam alguns minutos por opção)", StatusKind.Info, busy: true));
+            _variants = [];
+            _activeVariant = null;
+            _generatingSlots = count;
+            RenderVariantCards();
+            RefreshFocusPanel();
+            _mainTabs.SelectedItem = _gridTab;
+            var ready = new Progress<LayoutVariant>(v =>
+            {
+                if (_variants.Any(x => x.Index == v.Index)) return;
+                _variants.Add(v);
+                RenderVariantCards();
+            });
+            var results = await orchestrator.GenerateStudiesAsync(request, progress, _cts.Token, ready);
 
+            _generatingSlots = 0;
             _variants = results.ToList();
             _studySnapshot = snapshot;
             _activeVariant = _variants.FirstOrDefault(v => v.IsValid) ?? _variants.FirstOrDefault();
@@ -1055,7 +1058,9 @@ public sealed class LayoutWindow : Window
         }
         catch (OperationCanceledException)
         {
-            SetStatus("Geração cancelada.", StatusKind.Warn);
+            SetStatus(_variants.Count > 0
+                ? $"Geração cancelada. {_variants.Count} opção(ões) já prontas continuam na tela."
+                : "Geração cancelada.", StatusKind.Warn);
         }
         catch (Exception ex)
         {
@@ -1063,6 +1068,11 @@ public sealed class LayoutWindow : Window
         }
         finally
         {
+            _generatingSlots = 0;
+            _variants = _variants.OrderBy(v => v.Index).ToList();
+            _activeVariant ??= _variants.FirstOrDefault(v => v.IsValid) ?? _variants.FirstOrDefault();
+            if (_variants.Count > 0) RenderVariantCards(); else RenderEmptyCardsPlaceholder();
+            RefreshFocusPanel();
             SetBusy(false);
             _cts?.Dispose();
             _cts = null;

@@ -88,6 +88,12 @@ $tools = Join-Path $here 'tools'
 if (Test-Path $tools) {
     $toolsTarget = Join-Path $env:APPDATA 'GestaoBIM\Tools'
     New-Item -ItemType Directory -Force $toolsTarget | Out-Null
+    # O ArchLang (GB Layout) vem com o Node e os pacotes npm: troca a pasta inteira para nao sobrar arquivo de versao antiga.
+    $archLangTarget = Join-Path $toolsTarget 'archlang'
+    if ((Test-Path (Join-Path $tools 'archlang')) -and (Test-Path $archLangTarget)) {
+        try { Remove-Item $archLangTarget -Recurse -Force -ErrorAction Stop }
+        catch { Write-Warning "Nao consegui limpar $archLangTarget (algum node.exe aberto?): $($_.Exception.Message)" }
+    }
     Copy-Item (Join-Path $tools '*') $toolsTarget -Recurse -Force
     Get-ChildItem $toolsTarget -Recurse -File | Unblock-File
     Write-Host "Ferramentas instaladas em $toolsTarget"

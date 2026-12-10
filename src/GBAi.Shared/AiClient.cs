@@ -88,7 +88,7 @@ public sealed class AiClient : IAiGateway, IDisposable
     {
         _token = clientToken;
         _providerLabel = providerLabel ?? (sendGoogleKeyHeader ? "O gateway" : "A OpenAI");
-        _http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = timeout ?? TimeSpan.FromMinutes(5) };
+        _http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = timeout ?? TimeSpan.FromMinutes(10) };   // planta completa num modelo "high" passa de 5 min
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", clientToken);
         if (sendGoogleKeyHeader)
             _http.DefaultRequestHeaders.Add("x-goog-api-key", clientToken);
