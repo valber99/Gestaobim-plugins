@@ -5,30 +5,32 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
-## Não publicado — GB Cotas revisado
+## 0.7.0 — GB Cotas revisado e ArchLang no instalador
 
-### Mudado
+### GB Cotas
+
+#### Mudado
 - **Escolha do modelo da IA** na janela do Cotar vista (antes usava sempre o modelo padrão; com a cota dele esgotada, caía nas regras sem dizer qual modelo acabou).
 - **Relógio enquanto a IA planeja** e o tempo gasto no resultado.
 - **A IA segue o perfil do escritório**: cotas completas só nos lados de "full_sides", e cada referência diz à IA em quais fachadas aparece.
 - **Uma referência ruim não derruba a cadeia inteira**: sai só ela, e a janela lista o que saiu. Na cadeia das paredes fica uma face por parede (peça "espessura" para cotar as duas).
 
-### Corrigido
+#### Corrigido
 - **Muros e divisas do terreno entravam na caixa do prédio**: a cota total media o lote e a cadeia intermediária ia do muro até a casa. Agora só a edificação (as paredes ligadas entre si que delimitam ambientes) é cotada, e a janela avisa quantas paredes ficaram de fora.
 - **Fachada em degrau**: vãos e paredes do trecho recuado ficavam fora das cadeias daquele lado.
 - **Parede do pavimento de baixo vista na planta** gerava trechos de 15 cm nas cadeias; a face repetida sai.
 - Aviso quando a vista já tem cotas (as novas desviam delas e ficam mais afastadas).
 
-## Não publicado — GB Layout revisado
+### GB Layout
 
-### Mudado
+#### Mudado
 - **ArchLang incluído no instalador**: o compilador de plantas (ArchLang 1.72.1) vem com o Gestão BIM, junto com um Node.js portátil, em `%APPDATA%\GestaoBIM\Tools\archlang`. O usuário não instala Node nem clica em "Atualizar ArchLang" — o botão saiu; a versão sobe com o plugin.
 - **Estudos mais limpos**: o plugin agora cobra da IA *todos* os avisos do `archlang validate --strict` (antes cobrava uma lista de códigos que o ArchLang não tem, e "passagem estreita" ou "porta bloqueada" passavam). O ArchLang roda `fix` e `repair` sozinho antes de conferir.
 - **Mais rápido**: as conferências do ArchLang rodam em paralelo, e a correção pela IA tem no máximo 2 voltas (antes 3), com a melhor versão guardada entre elas.
 - **Prévia só da planta**: sem carimbo e tabela de ambientes, a planta ocupa a imagem toda. O exemplo que a IA recebe passou a ser uma planta que não tem nenhum aviso.
 - **Cada opção aparece quando fica pronta**, sem esperar as outras; cancelar mantém as que já saíram.
 
-### Corrigido
+#### Corrigido
 - Uma "correção" da IA que apagava ambientes ou móveis para sumir com os avisos podia ganhar da planta completa; agora conta como piora.
 - Se a primeira resposta da IA vier vazia, o estudo tenta de novo uma vez em vez de sair com erro. Cota esgotada (429) mostra qual modelo acabou e pede para escolher outro.
 - O tempo de espera pela IA subiu de 5 para 10 minutos (vale para todos os plugins): uma planta completa num modelo "high" passava do limite.
