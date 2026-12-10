@@ -124,9 +124,10 @@ public class RoomTests
         refs.Add(new RefPoint("r40", Dir.X, RefKind.InteriorFace, 9850, 0, 8000, "Face de dentro da mesma parede", 2));
         var view = RoomSample.Plan() with { Refs = refs };
 
-        var middle = RulePlanner.Plan(view, Rules).Single(c => c.Dir == Dir.X && c.Side == Side.Top && c.Level == Level.Intermediate);
-        Assert.Contains("r02", middle.RefIds);          // a face de fora da parede 2
-        Assert.DoesNotContain("r40", middle.RefIds);    // a de dentro nao vira uma cota de 150 mm
+        // A face de dentro da parede da ponta nao vira uma cota de 150 mm (e, sem outra parede no meio, nem ha cadeia intermediaria).
+        var plan = RulePlanner.Plan(view, Rules);
+        Assert.DoesNotContain(plan, c => c.RefIds.Contains("r40"));
+        Assert.Contains(plan, c => c.Dir == Dir.X && c.Side == Side.Top && c.Level == Level.External && c.RefIds.Contains("r02"));
     }
 
     [Fact]

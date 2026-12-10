@@ -5,6 +5,20 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## Não publicado — GB Cotas revisado
+
+### Mudado
+- **Escolha do modelo da IA** na janela do Cotar vista (antes usava sempre o modelo padrão; com a cota dele esgotada, caía nas regras sem dizer qual modelo acabou).
+- **Relógio enquanto a IA planeja** e o tempo gasto no resultado.
+- **A IA segue o perfil do escritório**: cotas completas só nos lados de "full_sides", e cada referência diz à IA em quais fachadas aparece.
+- **Uma referência ruim não derruba a cadeia inteira**: sai só ela, e a janela lista o que saiu. Na cadeia das paredes fica uma face por parede (peça "espessura" para cotar as duas).
+
+### Corrigido
+- **Muros e divisas do terreno entravam na caixa do prédio**: a cota total media o lote e a cadeia intermediária ia do muro até a casa. Agora só a edificação (as paredes ligadas entre si que delimitam ambientes) é cotada, e a janela avisa quantas paredes ficaram de fora.
+- **Fachada em degrau**: vãos e paredes do trecho recuado ficavam fora das cadeias daquele lado.
+- **Parede do pavimento de baixo vista na planta** gerava trechos de 15 cm nas cadeias; a face repetida sai.
+- Aviso quando a vista já tem cotas (as novas desviam delas e ficam mais afastadas).
+
 ## Não publicado — GB Layout revisado
 
 ### Mudado

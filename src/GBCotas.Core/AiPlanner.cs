@@ -18,7 +18,15 @@ public sealed record PlanOutcome(
     IReadOnlyList<ChainError> Rejected,
     PlanSource Source,
     bool Retried,
-    string? Note);
+    string? Note,
+    IReadOnlyList<ChainError>? Fixed = null)
+{
+    /// <summary>Referencias que o validador tirou de cadeias que continuaram (so aviso).</summary>
+    public IReadOnlyList<ChainError> AllFixed => Fixed ?? [];
+
+    /// <summary>Quanto tempo a IA levou (para a janela mostrar).</summary>
+    public TimeSpan? AiTime { get; init; }
+}
 
 /// <summary>
 /// Pede a IA o plano de cotas e o valida. A IA recebe o resumo da vista com ids (r01...) e os ambientes (q01...) e devolve so JSON. Um
@@ -42,6 +50,12 @@ public static class AiPlanner
         - dir "x" mede distancias horizontais e so pode ter side "top" ou "bottom"; dir "y" mede verticais e so pode ter "left" ou "right".
         - level: "internal" (vaos de portas e janelas, mais perto da fachada), "intermediate" (eixos e paredes) ou "external" (medida total, mais longe).
         - No maximo uma cadeia por combinacao de dir, side e level.
+        - Siga o perfil do escritorio: os lados de "full_sides" recebem as tres cadeias (internal, intermediate, external); os de
+          "external_only_sides" recebem so a external. So cote mais lados se o pedido do arquiteto pedir.
+        - Cada referencia traz "facades": os lados da planta em que ela aparece (calculado pelo programa, contando os recuos da fachada).
+          Cadeia de fachada usa so referencias que tenham aquele lado em "facades", mais as duas pontas da medida total.
+        - internal: as duas pontas da fachada e os vaos (kind Opening) daquele lado. intermediate: as pontas e as paredes (uma face por
+          parede) e os eixos que chegam naquela fachada. external: so as duas pontas (a medida total).
         - refs: ids da lista recebida, todos com o mesmo dir da cadeia, pelo menos 2, sem repetir, sem duas referencias na mesma posicao.
         - Cadeia de AMBIENTE: acrescente "room":"q01" e use somente as refs daquele ambiente. Ela fica DENTRO do ambiente, entao level e
           sempre "internal", side "bottom" quando mede x e "left" quando mede y. Uma cadeia de ambiente nao repete a medida que a fachada ja da.
@@ -63,6 +77,9 @@ public static class AiPlanner
                 ["pos_mm"] = Math.Round(r.Pos),
                 ["perp_mm"] = new JsonArray(Math.Round(r.PerpMin), Math.Round(r.PerpMax)),
                 ["label"] = r.Label,
+                ["facades"] = new JsonArray(new[] { Side.Top, Side.Bottom, Side.Left, Side.Right }
+                    .Where(side => (side is Side.Top or Side.Bottom ? Dir.X : Dir.Y) == r.Dir && RulePlanner.OnFacade(view, r, side, rules.FacadeBandMm))
+                    .Select(side => (JsonNode?)side.ToString().ToLowerInvariant()).ToArray()),
             });
 
         var rooms = new JsonArray();
@@ -109,10 +126,10 @@ public static class AiPlanner
         var roomRefIds = new HashSet<string>(rooms.SelectMany(r => r.RefIds), StringComparer.Ordinal);
         var selected = view.Refs.Where(r =>
             roomRefIds.Contains(r.Id)
-            || RulePlanner.TouchesFacade(r, Side.Top, view.Building, rules.FacadeBandMm)
-            || RulePlanner.TouchesFacade(r, Side.Bottom, view.Building, rules.FacadeBandMm)
-            || RulePlanner.TouchesFacade(r, Side.Left, view.Building, rules.FacadeBandMm)
-            || RulePlanner.TouchesFacade(r, Side.Right, view.Building, rules.FacadeBandMm)).ToList();
+            || RulePlanner.OnFacade(view, r, Side.Top, rules.FacadeBandMm)
+            || RulePlanner.OnFacade(view, r, Side.Bottom, rules.FacadeBandMm)
+            || RulePlanner.OnFacade(view, r, Side.Left, rules.FacadeBandMm)
+            || RulePlanner.OnFacade(view, r, Side.Right, rules.FacadeBandMm)).ToList();
 
         foreach (var dir in new[] { Dir.X, Dir.Y })
         {
@@ -134,6 +151,7 @@ public static class AiPlanner
             return new PlanOutcome(RulePlanner.Plan(view, rules), [], PlanSource.Rules, false, null);
 
         var user = BuildUserPrompt(view, rules, request);
+        var started = DateTime.UtcNow;
         PlanParseResult? parsed = null;
         var retried = false;
         string? failure = null;
@@ -164,15 +182,45 @@ public static class AiPlanner
 
         if (parsed is { Chains.Count: > 0 })
         {
-            var merged = RulePlanner.Merge(parsed.Chains, view, rules);
-            var filled = merged.Count > parsed.Chains.Count;
-            return new PlanOutcome(merged, parsed.Errors, filled ? PlanSource.AiWithRules : PlanSource.Ai, retried, null);
+            var (chains, thinned) = OneFacePerWall(parsed.Chains, view, request);
+            var merged = RulePlanner.Merge(chains, view, rules);
+            var filled = merged.Count > chains.Count;
+            return new PlanOutcome(merged, parsed.Errors, filled ? PlanSource.AiWithRules : PlanSource.Ai, retried, null, [.. parsed.AllFixes, .. thinned])
+            {
+                AiTime = DateTime.UtcNow - started,
+            };
         }
 
         var fallback = RulePlanner.Plan(view, rules);
         var note = failure is not null
-            ? "A IA nao respondeu (" + failure + "). Usei as regras do escritorio."
+            ? (failure.Contains("429", StringComparison.Ordinal)
+                ? $"A cota do modelo {model} acabou por enquanto ({failure}). Usei as regras do escritorio; escolha outro modelo para tentar com IA."
+                : "A IA nao respondeu (" + failure + "). Usei as regras do escritorio.")
             : "A IA nao devolveu nenhuma cadeia valida. Usei as regras do escritorio.";
         return new PlanOutcome(fallback, parsed?.Errors ?? [], PlanSource.AiThenRules, retried, note);
+    }
+
+    /// <summary>
+    /// Na cadeia intermediaria (a das paredes) a IA costuma por as duas faces de cada parede, o que enche a cadeia de trechos de 15 cm.
+    /// Fica uma face por parede, como nas regras, a nao ser que o pedido fale em espessura ou nas duas faces.
+    /// </summary>
+    public static (List<Chain> Chains, List<ChainError> Thinned) OneFacePerWall(IReadOnlyList<Chain> chains, ViewSummary view, string request)
+    {
+        var wantsBoth = request.Contains("espessura", StringComparison.OrdinalIgnoreCase)
+                        || request.Contains("duas faces", StringComparison.OrdinalIgnoreCase)
+                        || request.Contains("ambas as faces", StringComparison.OrdinalIgnoreCase);
+        var result = new List<Chain>();
+        var thinned = new List<ChainError>();
+        foreach (var chain in chains)
+        {
+            if (wantsBoth || chain.Level != Level.Intermediate || chain.Room is not null) { result.Add(chain); continue; }
+            var refs = chain.RefIds.Select(view.Find).OfType<RefPoint>().ToList();
+            var kept = RulePlanner.OnePerWall(refs, chain.Side, view.Building).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            var ids = chain.RefIds.Where(kept.Contains).ToList();
+            if (ids.Count == chain.RefIds.Count || ids.Count < 2) { result.Add(chain); continue; }
+            thinned.Add(new ChainError(chain.Id, $"{chain.RefIds.Count - ids.Count} face(s) de parede repetida(s) sairam (fica uma face por parede; peca \"espessura\" para cotar as duas)."));
+            result.Add(chain with { RefIds = ids });
+        }
+        return (result, thinned);
     }
 }

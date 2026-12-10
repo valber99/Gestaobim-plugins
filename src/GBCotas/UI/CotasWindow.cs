@@ -24,6 +24,9 @@ public sealed class CotasChoice
 /// </summary>
 public static class CotasWindow
 {
+    /// <summary>O modelo escolhido na ultima cotagem desta sessao do Revit (a lista volta nele).</summary>
+    private static string? _lastModel;
+
     public static CotasChoice? Show(Extraction extraction, RuleProfile rules, string viewName)
     {
         var summary = extraction.Summary;
@@ -99,6 +102,18 @@ public static class CotasWindow
         planRow.Children.Add(planAi);
         planRow.Children.Add(configBtn);
         reqPanel.Children.Add(planRow);
+
+        // Modelo da IA: sem esta lista, a cotagem usava sempre o modelo padrao, e uma cota estourada so caia nas regras.
+        var modelRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        var modelLabel = new Label { Content = "_Modelo da IA:", Padding = new Thickness(0, 3, 6, 0), Foreground = AiUi.TitleFg };
+        var modelCombo = new ComboBox { MinWidth = 260, IsEnabled = false };
+        modelLabel.Target = modelCombo;
+        AutomationProperties.SetName(modelCombo, "Modelo da IA");
+        modelCombo.Items.Add("(conectando…)");
+        modelCombo.SelectedIndex = 0;
+        modelRow.Children.Add(modelLabel);
+        modelRow.Children.Add(modelCombo);
+        reqPanel.Children.Add(modelRow);
 
         var (statusBox, statusText, statusBar) = AiUi.StatusBanner();
         reqPanel.Children.Add(statusBox);
@@ -237,7 +252,38 @@ public static class CotasWindow
 
         selectAll.Click += (_, _) => { foreach (var b in boxes) b.Box.IsChecked = true; };
         selectNone.Click += (_, _) => { foreach (var b in boxes) b.Box.IsChecked = false; };
-        configBtn.Click += (_, _) => AiSettingsWindow.ShowDialog();
+        string? ChosenModel() => modelCombo.IsEnabled ? modelCombo.SelectedItem as string : null;
+
+        async Task LoadModelsAsync()
+        {
+            try
+            {
+                using var connection = await AiService.ConnectAsync(windowCts.Token);
+                if (closed) return;
+                var models = connection.Models.Where(m => !AiUi.LooksLikeImageModel(m)).ToList();
+                modelCombo.Items.Clear();
+                foreach (var m in models) modelCombo.Items.Add(m);
+                var wanted = _lastModel is not null && models.Contains(_lastModel) ? _lastModel : connection.PlanModel;
+                modelCombo.SelectedItem = models.Contains(wanted) ? wanted : models.FirstOrDefault();
+                modelCombo.IsEnabled = models.Count > 0;
+                if (models.Count == 0) { modelCombo.Items.Add("(nenhum modelo de texto)"); modelCombo.SelectedIndex = 0; }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception error) when (error is GatewayException or AiException or InvalidOperationException)
+            {
+                if (closed) return;
+                modelCombo.Items.Clear();
+                modelCombo.Items.Add("(IA não conectada — use Configurar IA)");
+                modelCombo.SelectedIndex = 0;
+                modelCombo.IsEnabled = false;
+            }
+        }
+
+        configBtn.Click += async (_, _) =>
+        {
+            AiSettingsWindow.ShowDialog();
+            await LoadModelsAsync();
+        };
 
         rulesButton.Click += (_, _) =>
         {
@@ -257,7 +303,14 @@ public static class CotasWindow
             list.Children.Clear();
             boxes.Clear();
             preview.SetChains([], _ => true);
-            AiUi.SetStatus(statusBox, statusText, statusBar, withAi ? "Conectando à IA e planejando cadeias…" : "Planejando pelas regras do escritório…", StatusKind.Info, busy: true);
+            var chosenModel = ChosenModel();
+            var started = DateTime.Now;
+            var waiting = withAi ? $"Planejando com a IA ({chosenModel ?? "modelo padrão"})" : "Planejando pelas regras do escritório";
+            AiUi.SetStatus(statusBox, statusText, statusBar, waiting + "…", StatusKind.Info, busy: true);
+            // A IA leva de 30 s a alguns minutos: o relogio mostra que nao travou.
+            var clock = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            clock.Tick += (_, _) => AiUi.SetStatus(statusBox, statusText, statusBar, $"{waiting}… {(DateTime.Now - started):m\\:ss}", StatusKind.Info, busy: true);
+            if (withAi) clock.Start();
             try
             {
                 activeRules = CotasPaths.LoadProfile();
@@ -272,10 +325,11 @@ public static class CotasWindow
                         connectionNote = "Sem IA (" + error.Message + "). Usei as regras do escritório.";
                     }
                     if (closed) { connection?.Dispose(); return; }
-                    var model = connection?.PlanModel ?? "";
+                    var model = connection is null ? "" : chosenModel ?? connection.PlanModel;
+                    if (chosenModel is not null) _lastModel = chosenModel;
                     if (connection is not null && model.Length == 0) connectionNote = AiService.NoModelsMessage + " Usei as regras do escritório.";
                     try { outcome = await AiPlanner.PlanAsync(connection?.Client, model, summary, activeRules, request.Text, windowCts.Token); }
-                    finally { connection?.Dispose(); }
+                    finally { connection?.Dispose(); clock.Stop(); }
                     if (closed) return;
                     if (connectionNote is not null) outcome = outcome with { Note = connectionNote };
                 }
@@ -324,11 +378,13 @@ public static class CotasWindow
                     list.Children.Add(new TextBlock { Text = $"✗ Não posicionada — {RoomPrefix(un.Chain)}{SideName(un.Chain.Side)} · {LevelName(un.Chain.Level)}: {un.Reason}", Foreground = AiUi.ErrFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 4, 6, 2) });
                 foreach (var rej in outcome.Rejected)
                     list.Children.Add(new TextBlock { Text = $"✗ Plano da IA, cadeia \"{rej.ChainId}\": {rej.Message}", Foreground = AiUi.WarnFg, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 4, 6, 2) });
+                foreach (var fix in outcome.AllFixed)
+                    list.Children.Add(new TextBlock { Text = $"• Plano da IA, cadeia \"{fix.ChainId}\": {fix.Message}", Foreground = AiUi.MutedFg, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(6, 2, 6, 2) });
 
                 var source = outcome.Source switch
                 {
-                    PlanSource.Ai => outcome.Retried ? "plano da IA (corrigido numa 2ª tentativa)" : "plano da IA",
-                    PlanSource.AiWithRules => "plano da IA, completado pelas regras onde faltou",
+                    PlanSource.Ai => (outcome.Retried ? "plano da IA (corrigido numa 2ª tentativa)" : "plano da IA") + AiTime(outcome),
+                    PlanSource.AiWithRules => "plano da IA, completado pelas regras onde faltou" + AiTime(outcome),
                     PlanSource.AiThenRules => "regras do escritório (a IA não deu um plano válido)",
                     _ => "regras do escritório",
                 };
@@ -351,9 +407,12 @@ public static class CotasWindow
             }
             finally
             {
+                clock.Stop();
                 if (!closed) { planRules.IsEnabled = true; planAi.IsEnabled = true; configBtn.IsEnabled = true; }
             }
         }
+
+        window.Loaded += async (_, _) => await LoadModelsAsync();
 
         planRules.Click += async (_, _) => await PlanAsync(false);
         planAi.Click += async (_, _) => await PlanAsync(true);
@@ -373,6 +432,9 @@ public static class CotasWindow
         window.ShowDialog();
         return result;
     }
+
+    private static string AiTime(PlanOutcome outcome) =>
+        outcome.AiTime is { } t ? $" em {t.TotalSeconds:0} s" : "";
 
     private static string SideName(Side side) => side switch { Side.Top => "Em cima", Side.Bottom => "Embaixo", Side.Left => "À esquerda", _ => "À direita" };
 

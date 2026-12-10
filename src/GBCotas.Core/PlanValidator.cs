@@ -7,8 +7,14 @@ using System.Text.Json.Nodes;
 
 namespace Gestaobim.Cotas.Core;
 
-public sealed record PlanParseResult(IReadOnlyList<Chain> Chains, IReadOnlyList<ChainError> Errors)
+/// <summary>
+/// <paramref name="Errors"/>: cadeias recusadas (motivo de pedir correcao a IA). <paramref name="Fixes"/>: cadeias aceitas sem alguma
+/// referencia invalida (a cadeia continua boa; so se avisa o que saiu).
+/// </summary>
+public sealed record PlanParseResult(IReadOnlyList<Chain> Chains, IReadOnlyList<ChainError> Errors, IReadOnlyList<ChainError>? Fixes = null)
 {
+    public IReadOnlyList<ChainError> AllFixes => Fixes ?? [];
+
     public bool HasErrors => Errors.Count > 0;
 }
 
@@ -48,6 +54,7 @@ public static class PlanValidator
         if (array is null)
             return new PlanParseResult([], [new ChainError("(plano)", "O plano precisa de uma lista \"chains\".")]);
 
+        var fixes = new List<ChainError>();
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
         var seenSlots = new HashSet<(string?, Dir, Side, Level)>();
         var index = 0;
@@ -56,18 +63,18 @@ public static class PlanValidator
             index++;
             try
             {
-                ParseChain(item, index, view, rules, chains, errors, seenIds, seenSlots);
+                ParseChain(item, index, view, rules, chains, errors, fixes, seenIds, seenSlots);
             }
             catch (ArgumentException)
             {
                 errors.Add(new ChainError($"c{index}", "Cadeia com campo repetido."));
             }
         }
-        return new PlanParseResult(chains, errors);
+        return new PlanParseResult(chains, errors, fixes);
     }
 
     private static void ParseChain(JsonNode? item, int index, ViewSummary view, RuleProfile rules, List<Chain> chains, List<ChainError> errors,
-        HashSet<string> seenIds, HashSet<(string?, Dir, Side, Level)> seenSlots)
+        List<ChainError> fixes, HashSet<string> seenIds, HashSet<(string?, Dir, Side, Level)> seenSlots)
     {
         var id = (item as JsonObject)?["id"]?.ToString();
         if (string.IsNullOrWhiteSpace(id)) id = $"c{index}";
@@ -110,37 +117,40 @@ public static class PlanValidator
 
         if (obj["refs"] is not JsonArray refArray) { errors.Add(new ChainError(label, "Faltou a lista \"refs\".")); return; }
         var ids = refArray.Select(r => r?.ToString() ?? "").ToList();
-        var problem = CheckRefs(ids, dir, view) ?? CheckRoomRefs(ids, room);
-        if (problem is not null) { errors.Add(new ChainError(label, problem)); return; }
-        chains.Add(new Chain(label, dir, side, level, ids, roomId));
+        // Uma referencia ruim (id inventado, direcao trocada, repetida) nao derruba a cadeia inteira: sai so ela. A cadeia so e recusada
+        // quando sobram menos de 2 referencias boas.
+        var (kept, problems) = CleanRefs(ids, dir, view, room);
+        if (kept.Count < 2)
+        {
+            errors.Add(new ChainError(label, problems.Count > 0 ? problems[0] : "Uma cadeia precisa de pelo menos 2 referencias."));
+            return;
+        }
+        foreach (var problem in problems) fixes.Add(new ChainError(label, problem + " (a referencia saiu; o resto da cadeia ficou)"));
+        chains.Add(new Chain(label, dir, side, level, kept, roomId));
     }
 
-    /// <summary>Cadeia de ambiente so pode usar referencias que delimitam aquele ambiente (senao a linha sairia do ambiente).</summary>
-    private static string? CheckRoomRefs(IReadOnlyList<string> ids, RoomRef? room)
+    /// <summary>As referencias validas da cadeia, na ordem recebida, e o motivo de cada uma que saiu.</summary>
+    private static (List<string> Kept, List<string> Problems) CleanRefs(IReadOnlyList<string> ids, Dir dir, ViewSummary view, RoomRef? room)
     {
-        if (room is null) return null;
-        var allowed = new HashSet<string>(room.RefIds, StringComparer.Ordinal);
-        var outside = ids.FirstOrDefault(id => !allowed.Contains(id));
-        return outside is null ? null : $"A referencia \"{outside}\" nao delimita o ambiente \"{room.Name}\".";
-    }
-
-    private static string? CheckRefs(IReadOnlyList<string> ids, Dir dir, ViewSummary view)
-    {
-        if (ids.Count < 2) return "Uma cadeia precisa de pelo menos 2 referencias.";
-        if (ids.Distinct(StringComparer.Ordinal).Count() != ids.Count) return "Referencia repetida na cadeia.";
-        var refs = new List<RefPoint>();
+        var kept = new List<string>();
+        var problems = new List<string>();
+        var allowed = room is null ? null : new HashSet<string>(room.RefIds, StringComparer.Ordinal);
+        var positions = new List<RefPoint>();
         foreach (var id in ids)
         {
             var point = view.Find(id);
-            if (point is null) return $"A referencia \"{id}\" nao existe nesta vista.";
-            if (point.Dir != dir) return $"A referencia \"{id}\" mede em {point.Dir}, nao em {dir}.";
-            refs.Add(point);
+            string? problem = point is null ? $"A referencia \"{id}\" nao existe nesta vista."
+                : point.Dir != dir ? $"A referencia \"{id}\" mede em {point.Dir}, nao em {dir}."
+                : kept.Contains(id, StringComparer.Ordinal) ? $"Referencia repetida na cadeia (\"{id}\")."
+                : allowed is not null && !allowed.Contains(id) ? $"A referencia \"{id}\" nao delimita o ambiente \"{room!.Name}\"."
+                : positions.FirstOrDefault(p => Math.Abs(p.Pos - point.Pos) < MinSpacingMm) is { } twin
+                    ? $"As referencias \"{twin.Id}\" e \"{id}\" estao na mesma posicao (cota de comprimento zero)."
+                    : null;
+            if (problem is not null) { problems.Add(problem); continue; }
+            kept.Add(id);
+            positions.Add(point!);
         }
-        var sorted = refs.OrderBy(r => r.Pos).ToList();
-        for (var i = 1; i < sorted.Count; i++)
-            if (sorted[i].Pos - sorted[i - 1].Pos < MinSpacingMm)
-                return $"As referencias \"{sorted[i - 1].Id}\" e \"{sorted[i].Id}\" estao na mesma posicao (cota de comprimento zero).";
-        return null;
+        return (kept, problems);
     }
 
     private static bool TryEnum<T>(JsonNode? node, out T value) where T : struct, Enum

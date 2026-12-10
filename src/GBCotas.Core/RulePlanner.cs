@@ -19,7 +19,7 @@ public static class RulePlanner
             var full = rules.FullSides.Contains(side);
             var dir = side is Side.Top or Side.Bottom ? Dir.X : Dir.Y;
             var all = view.RefsOf(dir).ToList();
-            var facade = all.Where(r => TouchesFacade(r, side, view.Building, rules.FacadeBandMm)).ToList();
+            var facade = all.Where(r => OnFacade(view, r, side, rules.FacadeBandMm)).ToList();
 
             var ends = Extremes(all, rules);
             if (ends is null) continue;
@@ -32,7 +32,10 @@ public static class RulePlanner
             if (openings.Count > 0)
                 AddChain(chains, side, Level.Internal, Distinct(new[] { first, last }.Concat(openings), minMm), null);
 
-            var middle = facade.Where(r => r.Kind == RefKind.Axis
+            // A parede das pontas ja entra pela face de fora: a outra face dela daria um trecho de 15 cm so nas pontas da cadeia.
+            var endWalls = new[] { first, last }.Where(r => r.IsWallFace && r.ElementId.HasValue).Select(r => r.ElementId!.Value).ToHashSet();
+            var middle = facade.Where(r => !(r.IsWallFace && r.ElementId.HasValue && endWalls.Contains(r.ElementId.Value)))
+                                .Where(r => r.Kind == RefKind.Axis
                                            || r.Kind == RefKind.InteriorFace
                                            || r.Kind == RefKind.Column
                                            || (rules.UseWallCore && r.Kind == RefKind.WallCore)).ToList();
@@ -95,7 +98,39 @@ public static class RulePlanner
 
     private static readonly string[] OfficePhrases = ["padrao do escritorio", "regras do escritorio", "perfil do escritorio"];
 
-    /// <summary>A referencia encosta na faixa da fachada deste lado?</summary>
+    /// <summary>
+    /// A referencia esta na fachada deste lado, contando os recuos? A fachada e o que se ve olhando a planta daquele lado: em cada
+    /// ponto, a parede mais de fora (o "perfil" do predio). Numa fachada em degraus, a parede recuada 3 m e seus vaos tambem sao
+    /// fachada; com uma faixa fixa a partir da borda, so o trecho mais saliente entraria na cadeia.
+    /// </summary>
+    public static bool OnFacade(ViewSummary view, RefPoint point, Side side, double band)
+    {
+        if (TouchesFacade(point, side, view.Building, band)) return true;
+        var edge = Skyline(view, side, point.Pos);
+        if (edge is null) return false;
+        return side switch
+        {
+            Side.Top => point.PerpMax >= edge.Value - band,
+            Side.Bottom => point.PerpMin <= edge.Value + band,
+            Side.Left => point.PerpMin <= edge.Value + band,
+            Side.Right => point.PerpMax >= edge.Value - band,
+            _ => false,
+        };
+    }
+
+    /// <summary>
+    /// A face de parede mais de fora deste lado, no ponto <paramref name="at"/> ao longo da fachada (null se nenhuma parede passa ali).
+    /// Em cima/embaixo olha as paredes horizontais (referencias em Y); a esquerda/direita, as verticais (referencias em X).
+    /// </summary>
+    public static double? Skyline(ViewSummary view, Side side, double at, double toleranceMm = 50)
+    {
+        var dir = side is Side.Top or Side.Bottom ? Dir.Y : Dir.X;
+        var faces = view.RefsOf(dir).Where(r => r.IsWallFace && r.PerpMin - toleranceMm <= at && at <= r.PerpMax + toleranceMm).ToList();
+        if (faces.Count == 0) return null;
+        return side is Side.Top or Side.Right ? faces.Max(r => r.Pos) : faces.Min(r => r.Pos);
+    }
+
+    /// <summary>A referencia encosta na faixa da fachada deste lado (a partir da borda da caixa do predio)?</summary>
     public static bool TouchesFacade(RefPoint point, Side side, Box building, double band) => side switch
     {
         Side.Top => point.PerpMax >= building.MaxY - band,
@@ -109,7 +144,7 @@ public static class RulePlanner
     /// Uma referencia por parede. As duas faces da mesma parede medem o mesmo vao e so acrescentariam uma cota de 15 cm do lado da
     /// outra; fica a face que esta do lado de fora do predio (a mais proxima da borda da construcao naquela direcao).
     /// </summary>
-    private static List<RefPoint> OnePerWall(IEnumerable<RefPoint> refs, Side side, Box building)
+    public static List<RefPoint> OnePerWall(IEnumerable<RefPoint> refs, Side side, Box building)
     {
         var result = new List<RefPoint>();
         foreach (var group in refs.GroupBy(r => r.IsWallFace && r.ElementId.HasValue ? "w" + r.ElementId.Value : "r" + r.Id))

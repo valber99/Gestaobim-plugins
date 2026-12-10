@@ -61,6 +61,9 @@ public static class ViewExtractor
         var skewed = 0;
         var curtain = 0;
         var segments = new List<PlanLine>();
+        var wallSegs = new List<WallSeg>();
+        var viewLevel = (view as ViewPlan)?.GenLevel?.Id;
+        var roomWalls = RoomBoundingWalls(doc, view);
         foreach (var wall in new FilteredElementCollector(doc, view.Id).OfClass(typeof(Wall)).Cast<Wall>().Where(Allowed))
         {
             if (wall.Location is not LocationCurve { Curve: Line line }) continue;
@@ -81,6 +84,9 @@ public static class ViewExtractor
             segments.Add(measure == Dir.Y
                 ? new PlanLine(lo, center, hi, center)
                 : new PlanLine(center, lo, center, hi));
+            wallSegs.Add(measure == Dir.Y
+                ? new WallSeg(wall.Id.Value, lo, center, hi, center, roomWalls.Contains(wall.Id.Value))
+                : new WallSeg(wall.Id.Value, center, lo, center, hi, roomWalls.Contains(wall.Id.Value)));
             foreach (var layer in new[] { ShellLayerType.Exterior, ShellLayerType.Interior })
             {
                 IList<Reference> faces;
@@ -91,11 +97,38 @@ public static class ViewExtractor
                     if (wall.GetGeometryObjectFromReference(reference) is not PlanarFace face) continue;
                     var normal = face.FaceNormal;
                     if (!IsAlong(normal, measureAxis)) continue;
-                    raw.Add(new Raw(measure, RefKind.InteriorFace, Along(face.Origin, measureAxis), lo, hi, $"Parede {wall.Name}", wall.Id.Value, reference));
+                    raw.Add(new Raw(measure, RefKind.InteriorFace, Along(face.Origin, measureAxis), lo, hi, $"Parede {wall.Name}", wall.Id.Value, reference)
+                    { OwnLevel = viewLevel is null || wall.LevelId == viewLevel });
                 }
             }
         }
         if (skewed > 0) warnings.Add($"{skewed} parede(s) fora do alinhamento das demais (inclinadas) foram ignoradas.");
+
+        // Parede do pavimento de baixo (ou de cima) que a vista tambem mostra, exatamente sob a parede deste nivel: as faces coincidem e
+        // so poluiriam as cadeias (a outra face dela vira um trecho de 15 cm). Fica a face da parede do nivel da vista.
+        var stacked = 0;
+        var keptFaces = new List<Raw>();
+        foreach (var face in raw.OrderBy(r => r.OwnLevel ? 0 : 1).ThenByDescending(r => r.PerpMax - r.PerpMin))
+        {
+            var twin = keptFaces.Any(k => k.Dir == face.Dir && k.ElementId != face.ElementId && Math.Abs(k.Pos - face.Pos) < 1
+                                          && Math.Min(k.PerpMax, face.PerpMax) - Math.Max(k.PerpMin, face.PerpMin) >= 0.5 * Math.Min(k.PerpMax - k.PerpMin, face.PerpMax - face.PerpMin));
+            if (twin) stacked++; else keptFaces.Add(face);
+        }
+        if (stacked > 0) { raw.Clear(); raw.AddRange(keptFaces); }
+
+        // A planta costuma mostrar o terreno: muros de divisa e paredes soltas nao sao a edificacao. Sem esse filtro, a cota total mede o
+        // lote e as cadeias de fachada perdem os vaos. Quem selecionou paredes antes de abrir ja escolheu o que cotar.
+        HashSet<long>? buildingWalls = null;
+        if (restrict is null && wallSegs.Count > 1)
+        {
+            var found = BuildingFinder.Find(wallSegs);
+            if (found.Left.Count > 0)
+            {
+                buildingWalls = found.Keep.ToHashSet();
+                raw.RemoveAll(r => !buildingWalls.Contains(r.ElementId));
+                warnings.Add($"{found.Left.Count} parede(s) fora da edificação (muros, divisas, paredes soltas no terreno) ficaram fora das cadeias. Para cotá-las, selecione-as no Revit antes de abrir o GB Cotas.");
+            }
+        }
         if (curtain > 0) warnings.Add($"{curtain} parede(s)-cortina foram ignoradas.");
 
         var xRefs = raw.Where(r => r.Dir == Dir.X).ToList();
@@ -134,7 +167,8 @@ public static class ViewExtractor
         var unresolved = 0;
         var openings = new List<FamilyInstance>();
         foreach (var category in new[] { BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows })
-            openings.AddRange(new FilteredElementCollector(doc, view.Id).OfCategory(category).WhereElementIsNotElementType().OfType<FamilyInstance>().Where(Allowed));
+            openings.AddRange(new FilteredElementCollector(doc, view.Id).OfCategory(category).WhereElementIsNotElementType().OfType<FamilyInstance>().Where(Allowed)
+                .Where(o => buildingWalls is null || o.Host is not Wall host || buildingWalls.Contains(host.Id.Value)));
         if (openings.Count > 0)
         {
             using var probe = new Transaction(doc, "GB Cotas: leitura das aberturas");
@@ -173,6 +207,7 @@ public static class ViewExtractor
                         ys.Add(corner.DotProduct(up) * FtToMm);
                     }
                 var x0 = xs.Min(); var x1 = xs.Max(); var y0 = ys.Min(); var y1 = ys.Max();
+                if (buildingWalls is not null && !building.Expand(1000).Contains((x0 + x1) / 2, (y0 + y1) / 2)) continue;   // pilar do terreno
                 var options = new Options { View = view, ComputeReferences = true, IncludeNonVisibleObjects = false };
                 var seen = new HashSet<(Dir, long)>();
                 foreach (var solid in column.get_Geometry(options)?.OfType<Solid>() ?? Array.Empty<Solid>())
@@ -212,8 +247,28 @@ public static class ViewExtractor
 
         var rooms = CollectRooms(doc, view, origin, right, up, ordered, refByRaw, pickedRooms, warnings);
         var obstacles = CollectObstacles(doc, view, origin, right, up);
+        var existingDims = new FilteredElementCollector(doc, view.Id).OfClass(typeof(Dimension)).GetElementCount();
+        if (existingDims > 0)
+            warnings.Add($"A vista já tem {existingDims} cota(s): as novas cadeias desviam delas e podem ficar mais afastadas do prédio. Para recotar do zero, apague as cotas antigas antes.");
         var summary = new ViewSummary(view.Scale <= 0 ? 100 : view.Scale, view.Name, view.Discipline.ToString(), building, refs, obstacles, rooms);
         return new Extraction { Summary = summary, References = map, Warnings = warnings, Origin = origin, Right = right, Up = up, Segments = segments };
+    }
+
+    /// <summary>Paredes que delimitam algum ambiente da vista (pesam mais na escolha da edificacao).</summary>
+    private static HashSet<long> RoomBoundingWalls(Document doc, View view)
+    {
+        var result = new HashSet<long>();
+        var options = new SpatialElementBoundaryOptions();
+        foreach (var room in new FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType().OfType<Room>())
+        {
+            IList<IList<BoundarySegment>>? loops;
+            try { loops = room.GetBoundarySegments(options); }
+            catch (Exception error) when (error is Autodesk.Revit.Exceptions.ApplicationException or Autodesk.Revit.Exceptions.InvalidOperationException) { continue; }
+            if (loops is null) continue;
+            foreach (var segment in loops.SelectMany(l => l))
+                if (segment.ElementId is not null && segment.ElementId != ElementId.InvalidElementId) result.Add(segment.ElementId.Value);
+        }
+        return result;
     }
 
     private static bool IsAlong(XYZ direction, XYZ axis) => direction.CrossProduct(axis).GetLength() <= AngleTolerance;
@@ -259,7 +314,11 @@ public static class ViewExtractor
         return Math.Min(d, Math.PI / 2 - d) <= 1e-5;
     }
 
-    private sealed record Raw(Dir Dir, RefKind Kind, double Pos, double PerpMin, double PerpMax, string Label, long ElementId, Reference Reference, long? HostId = null);
+    private sealed record Raw(Dir Dir, RefKind Kind, double Pos, double PerpMin, double PerpMax, string Label, long ElementId, Reference Reference, long? HostId = null)
+    {
+        /// <summary>A parede e do nivel da vista (e nao uma parede de outro pavimento que a vista tambem mostra).</summary>
+        public bool OwnLevel { get; init; } = true;
+    }
 
     private static List<Raw> ResolveOpening(Document doc, View view, FamilyInstance opening, XYZ origin, XYZ right, XYZ up)
     {
