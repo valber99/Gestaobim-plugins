@@ -59,18 +59,24 @@ public static class FamilyAiFlow
         {
             $"Família \"{report.FamilyName}\" criada.",
             spec.Kind.Flat
-                ? $"{report.StrokesBuilt} traço(s) em {spec.Kind.Label}."
+                ? $"{report.StrokesBuilt} traço(s), {report.Types} tipo(s), em {spec.Kind.Label}."
                 : $"{report.SolidsBuilt} de {spec.Solids.Count} peça(s), {report.Types} tipo(s), categoria {spec.Kind.Label}.",
         };
-        if (spec.Mode == FamilyMode.Parametric && !spec.Kind.Flat && report.Driven > 0)
+        var noun = spec.Kind.Flat ? "traço(s)" : "peça(s)";
+        var fixedOnes = spec.Kind.Flat ? "Ficaram fixos" : "Ficaram fixas";
+        if (spec.Mode == FamilyMode.Parametric && report.Driven > 0)
         {
             lines.Add(report.Following == report.Driven
-                ? $"Teste de flexão: as {report.Driven} peça(s) ligadas a parâmetros acompanharam a mudança das medidas."
-                : $"Teste de flexão: {report.Following} de {report.Driven} peça(s) acompanharam a mudança das medidas. Ficaram fixas: {string.Join(", ", report.NotFollowing.Take(8))}{(report.NotFollowing.Count > 8 ? "…" : "")}.");
+                ? $"Teste de flexão: {(spec.Kind.Flat ? "os" : "as")} {report.Driven} {noun} {(spec.Kind.Flat ? "ligados" : "ligadas")} a parâmetros acompanharam a mudança das medidas."
+                : $"Teste de flexão: {report.Following} de {report.Driven} {noun} acompanharam a mudança das medidas. {fixedOnes}: {string.Join(", ", report.NotFollowing.Take(8))}{(report.NotFollowing.Count > 8 ? "…" : "")}.");
         }
-        else if (spec.Mode == FamilyMode.Faithful && !spec.Kind.Flat)
+        else if (spec.Mode == FamilyMode.Parametric && spec.Kind.Flat)
         {
-            lines.Add("Modo forma fiel: a geometria é fixa; os parâmetros ficam registrados, mas não a movem.");
+            lines.Add("O desenho não usa parâmetros: as medidas são fixas.");
+        }
+        else if (spec.Mode == FamilyMode.Faithful)
+        {
+            lines.Add(spec.Kind.Flat ? "Modo forma fiel: o desenho é fixo." : "Modo forma fiel: a geometria é fixa; os parâmetros ficam registrados, mas não a movem.");
         }
         lines.Add("");
         lines.Add("Arquivo: " + report.SavedPath);

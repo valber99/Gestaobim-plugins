@@ -56,7 +56,7 @@ public static class FamilyPreview
     public static PreviewScene Build(FamilySpec spec, IReadOnlyDictionary<string, double>? values = null, double panelWidth = 330, double panelHeight = 270)
     {
         var v = values ?? spec.Values();
-        return spec.Kind.Flat ? Flat(spec, panelWidth * 2, panelHeight * 2) : Solid3D(spec, v, panelWidth, panelHeight);
+        return spec.Kind.Flat ? Flat(spec, v, panelWidth * 2, panelHeight * 2) : Solid3D(spec, v, panelWidth, panelHeight);
     }
 
     // ---- 3D ----
@@ -276,9 +276,10 @@ public static class FamilyPreview
 
     // ---- 2D ----
 
-    private static PreviewScene Flat(FamilySpec spec, double width, double height)
+    private static PreviewScene Flat(FamilySpec spec, IReadOnlyDictionary<string, double> values, double width, double height)
     {
-        var outline = spec.Strokes.SelectMany(Outline).ToList();
+        var strokes = spec.StrokesAt(values).OfType<Stroke>().ToList();
+        var outline = strokes.SelectMany(Outline).ToList();
         if (outline.Count == 0) outline.Add(new P2(0, 0));
         var (minX, maxX, minY, maxY) = (outline.Min(p => p.U), outline.Max(p => p.U), outline.Min(p => p.V), outline.Max(p => p.V));
         var scale = Math.Min((width - 60) / Math.Max(maxX - minX, 1), (height - 80) / Math.Max(maxY - minY, 1));
@@ -286,7 +287,7 @@ public static class FamilyPreview
 
         var polys = new List<PreviewPoly>();
         var texts = new List<PreviewText>();
-        foreach (var stroke in spec.Strokes)
+        foreach (var stroke in strokes)
         {
             if (stroke.Kind == "text")
             {

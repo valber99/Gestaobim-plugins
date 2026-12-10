@@ -242,9 +242,24 @@ public sealed record SweepShape(Solid Source, IReadOnlyList<P3> Path, double Rad
         return Path.All(p => Math.Abs((p.X - o.X) * normal.Value.X + (p.Y - o.Y) * normal.Value.Y + (p.Z - o.Z) * normal.Value.Z) < 1);
     }
 
-    public override (P3 Min, P3 Max) Bounds() =>
-        (new P3(Path.Min(p => p.X) - Half, Path.Min(p => p.Y) - Half, Path.Min(p => p.Z) - Half),
-         new P3(Path.Max(p => p.X) + Half, Path.Max(p => p.Y) + Half, Path.Max(p => p.Z) + Half));
+    public override (P3 Min, P3 Max) Bounds() => BoundsWith(Half);
+
+    /// <summary>A caixa do tubo com essa meia-secao: cada trecho so engorda nas direcoes perpendiculares a ele.</summary>
+    public (P3 Min, P3 Max) BoundsWith(double half)
+    {
+        double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+        for (var i = 1; i < Path.Count; i++)
+        {
+            var (a, b) = (Path[i - 1], Path[i]);
+            var length = Math.Max(Dist(a, b), 1e-9);
+            double Fat(double delta) => half * Math.Sqrt(Math.Max(0, 1 - delta / length * (delta / length)));
+            var (fx, fy, fz) = (Fat(b.X - a.X), Fat(b.Y - a.Y), Fat(b.Z - a.Z));
+            minX = Math.Min(minX, Math.Min(a.X, b.X) - fx); maxX = Math.Max(maxX, Math.Max(a.X, b.X) + fx);
+            minY = Math.Min(minY, Math.Min(a.Y, b.Y) - fy); maxY = Math.Max(maxY, Math.Max(a.Y, b.Y) + fy);
+            minZ = Math.Min(minZ, Math.Min(a.Z, b.Z) - fz); maxZ = Math.Max(maxZ, Math.Max(a.Z, b.Z) + fz);
+        }
+        return (new P3(minX, minY, minZ), new P3(maxX, maxY, maxZ));
+    }
 }
 
 public sealed record BlendShape(Solid Source, IReadOnlyList<P2> Bottom, IReadOnlyList<P2> Top, double From, double To) : SolidShape(Source)
@@ -271,6 +286,36 @@ public sealed record SphereShape(Solid Source, double X, double Y, double Z, dou
 /// <summary>Um traco de familia 2D (item de detalhe ou anotacao), ja em numeros (mm).</summary>
 public sealed record Stroke(string Kind, IReadOnlyList<P2> Points, double Radius = 0, double StartDeg = 0, double EndDeg = 360, bool Closed = false, bool Filled = false, string Text = "", double Size = 2.5);
 
+/// <summary>Um traco de familia 2D como a IA escreveu: cada coordenada e uma conta com parametros (ou um numero).</summary>
+public sealed record StrokeDef(string Kind, IReadOnlyList<(Expr U, Expr V)> Points, Expr? Radius = null, double StartDeg = 0, double EndDeg = 360,
+    bool Closed = false, bool Filled = false, string Text = "", double Size = 2.5)
+{
+    public IEnumerable<Expr> Exprs() => Points.SelectMany(p => new[] { p.U, p.V }).Concat(Radius is null ? [] : [Radius]);
+
+    /// <summary>O traco em numeros; null quando, com essas medidas, ele nao tem tamanho.</summary>
+    public Stroke? Eval(Func<string, double> get)
+    {
+        var points = Points.Select(p => new P2(p.U.Eval(get), p.V.Eval(get))).ToList();
+        var radius = Radius?.Eval(get) ?? 0;
+        if (points.Any(p => !double.IsFinite(p.U) || !double.IsFinite(p.V) || Math.Abs(p.U) > FamilySpecParser.MaxCoordMm || Math.Abs(p.V) > FamilySpecParser.MaxCoordMm)) return null;
+        switch (Kind)
+        {
+            case "line":
+                if (Math.Abs(points[0].U - points[1].U) + Math.Abs(points[0].V - points[1].V) < 0.01) return null;
+                break;
+            case "poly":
+                for (var i = 0; i + 1 < points.Count; i++)
+                    if (Math.Abs(points[i].U - points[i + 1].U) + Math.Abs(points[i].V - points[i + 1].V) < 0.01) return null;
+                if (Closed && Math.Abs(SolidShape.Area(points)) < 0.0001) return null;
+                break;
+            case "circle" or "arc":
+                if (!double.IsFinite(radius) || radius < 0.01) return null;
+                break;
+        }
+        return new Stroke(Kind, points, radius, StartDeg, EndDeg, Closed, Filled, Text, Size);
+    }
+}
+
 /// <summary>O que o validador tirou ou ajustou (aviso) ou recusou (erro).</summary>
 public sealed record SpecIssue(string Where, string Message);
 
@@ -286,6 +331,16 @@ public sealed record FamilySpec(
     string Notes,
     JsonObject Source)
 {
+    /// <summary>Os tracos 2D com as contas (familias de detalhe e anotacao). <see cref="Strokes"/> sao eles nas medidas padrao.</summary>
+    public IReadOnlyList<StrokeDef> Lines { get; init; } = [];
+
+    /// <summary>Os tracos 2D nessas medidas; null onde o traco nao fecha.</summary>
+    public IReadOnlyList<Stroke?> StrokesAt(IReadOnlyDictionary<string, double>? values = null)
+    {
+        var v = values ?? Values();
+        return Lines.Select(l => l.Eval(n => v[n])).ToList();
+    }
+
     public FamilyParam? Param(string? name) =>
         name is null ? null : Params.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
 
@@ -327,6 +382,9 @@ public sealed record FamilySpec(
             var broken = Solids.Select(s => (s.Id, Problem: s.Eval(n => values[n]).Problem())).Where(p => p.Problem is not null).ToList();
             if (broken.Count > 0)
                 return new FamilySpecResult(null, broken.Select(p => new SpecIssue(p.Id, $"a peca \"{p.Id}\" nao fecha ({p.Problem}).")).ToList(), []);
+            var lost = StrokesAt(values).Select((stroke, i) => (stroke, i)).Where(t => t.stroke is null).Select(t => t.i + 1).ToList();
+            if (lost.Count > 0)
+                return new FamilySpecResult(null, [new SpecIssue("lines", $"com essas medidas o traco {string.Join(", ", lost)} fica sem tamanho.")], []);
         }
         catch (ExprException error)
         {
@@ -587,6 +645,7 @@ public static class FamilySpecParser
 
         // ---- tracos 2D ----
         var strokes = new List<Stroke>();
+        var lines = new List<StrokeDef>();
         if (kind.Flat && root["lines"] is JsonArray lineArray)
         {
             for (var i = 0; i < lineArray.Count; i++)
@@ -594,8 +653,9 @@ public static class FamilySpecParser
                 if (lineArray[i] is not JsonObject item) continue;
                 try
                 {
-                    var stroke = ParseStroke(item, names, values);
-                    if (stroke is not null) strokes.Add(stroke);
+                    var def = ParseStroke(item, names, values);
+                    var stroke = def?.Eval(n => values[n]);
+                    if (def is not null && stroke is not null) { lines.Add(def); strokes.Add(stroke); }
                     else fixes.Add(new SpecIssue($"lines[{i}]", "Traco ignorado (tipo desconhecido ou sem tamanho)."));
                 }
                 catch (Exception error) when (error is ExprException or FormatException)
@@ -634,6 +694,7 @@ public static class FamilySpecParser
                     var typeValues = (spec with { Solids = kept }).Values(type);
                     var bad = kept.Select(s => (s.Id, Problem: s.Eval(n => typeValues[n]).Problem())).FirstOrDefault(p => p.Problem is not null);
                     if (bad.Problem is not null) { fixes.Add(new SpecIssue($"tipo {tname}", $"Tipo ignorado: com essas medidas a peca \"{bad.Id}\" nao fecha ({bad.Problem}).")); continue; }
+                    if (lines.Any(l => l.Eval(n => typeValues[n]) is null)) { fixes.Add(new SpecIssue($"tipo {tname}", "Tipo ignorado: com essas medidas um traco fica sem tamanho.")); continue; }
                 }
                 catch (ExprException error)
                 {
@@ -644,9 +705,29 @@ public static class FamilySpecParser
             }
         }
 
-        spec = spec with { Solids = kept, Strokes = strokes, Types = types };
-        // Familia 2D: o desenho e fixo (o Revit nao liga tracos a parametros pela API), entao parametros de medida so confundiriam.
-        if (kind.Flat) spec = spec with { Params = [], Types = [] };
+        spec = spec with { Solids = kept, Strokes = strokes, Lines = lines, Types = types };
+        if (kind.Flat)
+        {
+            // Familia 2D: so ficam os parametros numericos que algum traco usa (direto ou por formula). No modo forma fiel o
+            // desenho e fixo, entao nenhum parametro fica.
+            var used = new HashSet<string>(lines.SelectMany(l => l.Exprs()).SelectMany(e => e.Names()), StringComparer.OrdinalIgnoreCase);
+            for (var grew = true; grew;)
+            {
+                grew = false;
+                foreach (var p in spec.Params.Where(p => p.Formula is not null && used.Contains(p.Name)))
+                    foreach (var n in p.Formula!.Names()) grew |= used.Add(n);
+            }
+            var keep = mode == FamilyMode.Parametric
+                ? spec.Params.Where(p => p.IsNumeric && p.Kind != ParamKind.YesNo && used.Contains(p.Name)).ToList()
+                : [];
+            spec = spec with { Params = keep, Types = keep.Count == 0 ? [] : types };
+            if (keep.Count == 0)
+                spec = spec with
+                {
+                    Lines = strokes.Select(k => new StrokeDef(k.Kind, k.Points.Select(q => (Expr.Constant(q.U), Expr.Constant(q.V))).ToList(),
+                        k.Radius > 0 ? Expr.Constant(k.Radius) : null, k.StartDeg, k.EndDeg, k.Closed, k.Filled, k.Text, k.Size)).ToList(),
+                };
+        }
         return new FamilySpecResult(errors.Count == 0 ? spec : null, errors, fixes);
 
         FamilySpecResult Fail(string where, string message) => new(null, [new SpecIssue(where, message)], fixes);
@@ -750,59 +831,50 @@ public static class FamilySpecParser
         }
     }
 
-    private static Stroke? ParseStroke(JsonObject item, List<string> names, Dictionary<string, double> values)
+    private static StrokeDef? ParseStroke(JsonObject item, List<string> names, Dictionary<string, double> values)
     {
-        double N(JsonNode? node, string what)
+        Expr E(JsonNode? node, string what)
         {
             if (node is null) throw new FormatException($"falta \"{what}\"");
-            if (node is JsonValue value && value.TryGetValue<double>(out var number)) return number;
-            return Expr.Parse(node.ToString(), names).Eval(n => values[n]);
+            if (node is JsonValue value && value.TryGetValue<double>(out var number)) return Expr.Constant(number);
+            return Expr.Parse(node.ToString(), names);
         }
-        P2 Point(JsonNode? node, string what) =>
-            node is JsonArray { Count: 2 } a ? new P2(N(a[0], what), N(a[1], what)) : throw new FormatException($"\"{what}\" precisa de 2 valores");
+        double N(JsonNode? node, string what) => E(node, what).Eval(n => values[n]);
+        (Expr U, Expr V) Point(JsonNode? node, string what) =>
+            node is JsonArray { Count: 2 } a ? (E(a[0], what), E(a[1], what)) : throw new FormatException($"\"{what}\" precisa de 2 valores");
 
         var filled = Truthy(item["filled"]);
         switch (Str(item["type"]).Trim().ToLowerInvariant())
         {
             case "line":
-            {
-                var a = Point(item["from"], "from");
-                var b = Point(item["to"], "to");
-                return Math.Abs(a.U - b.U) + Math.Abs(a.V - b.V) < 0.01 ? null : new Stroke("line", [a, b]);
-            }
+                return new StrokeDef("line", [Point(item["from"], "from"), Point(item["to"], "to")]);
             case "rect":
             {
                 var x = Point(item["x"], "x");
                 var y = Point(item["y"], "y");
-                var (x1, x2, y1, y2) = (Math.Min(x.U, x.V), Math.Max(x.U, x.V), Math.Min(y.U, y.V), Math.Max(y.U, y.V));
-                if (x2 - x1 < 0.01 || y2 - y1 < 0.01) return null;
-                return new Stroke("poly", [new P2(x1, y1), new P2(x2, y1), new P2(x2, y2), new P2(x1, y2)], Closed: true, Filled: filled);
+                return new StrokeDef("poly", [(x.U, y.U), (x.V, y.U), (x.V, y.V), (x.U, y.V)], Closed: true, Filled: filled);
             }
             case "polyline":
             {
                 if (item["points"] is not JsonArray array || array.Count < 2) return null;
                 var points = array.Select(p => Point(p, "points")).ToList();
                 var closed = Truthy(item["closed"]) || filled;
-                return closed && points.Count < 3 ? null : new Stroke("poly", points, Closed: closed, Filled: filled && closed);
+                return closed && points.Count < 3 ? null : new StrokeDef("poly", points, Closed: closed, Filled: filled && closed);
             }
             case "circle":
-            {
-                var r = N(item["radius"], "radius");
-                return r < 0.01 ? null : new Stroke("circle", [Point(item["center"], "center")], r, Filled: filled);
-            }
+                return new StrokeDef("circle", [Point(item["center"], "center")], E(item["radius"], "radius"), Filled: filled);
             case "arc":
             {
-                var r = N(item["radius"], "radius");
                 var start = N(item["start"], "start");
                 var end = N(item["end"], "end");
-                if (r < 0.01 || Math.Abs(end - start) < 0.5) return null;
-                return new Stroke("arc", [Point(item["center"], "center")], r, start, end);
+                if (Math.Abs(end - start) < 0.5) return null;
+                return new StrokeDef("arc", [Point(item["center"], "center")], E(item["radius"], "radius"), start, end);
             }
             case "text":
             {
                 var text = Str(item["text"]).Trim();
                 var size = item["size"] is null ? 2.5 : N(item["size"], "size");
-                return text.Length == 0 ? null : new Stroke("text", [Point(item["at"], "at")], Text: text, Size: Math.Clamp(size, 0.5, 500));
+                return text.Length == 0 ? null : new StrokeDef("text", [Point(item["at"], "at")], Text: text, Size: Math.Clamp(size, 0.5, 500));
             }
             default:
                 return null;

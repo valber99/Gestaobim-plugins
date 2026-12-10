@@ -82,6 +82,9 @@ public static class FamilyBuilder
         public Reference? BaseZ;
         public double ZBase;      // mm: altura da base do vao na janela (peitoril); 0 nas demais
         public double Reach = 1500; // mm: ate onde vao os planos de referencia e as linhas de cota
+        public double Gap = 150;    // mm: distancia da primeira linha de cota
+        public double Step = 60;    // mm: entre uma linha de cota e a seguinte
+        public Dictionary<int, List<Element>> StrokeForms { get; } = [];
         public Dictionary<string, FamilyParameter> Params { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, Reference> Planes { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, FamilyParameter> Helpers { get; } = new(StringComparer.Ordinal);
@@ -151,6 +154,16 @@ public static class FamilyBuilder
                         report.Warnings.Add($"A peça \"{solid.Id}\" ficou sem restrições ({error ?? "o Revit recusou"}).");
                 }
                 FlexCheck(ctx);
+            }
+            else if (spec.Mode == Spec.FamilyMode.Parametric && spec.Kind.Flat && spec.Params.Count > 0)
+            {
+                foreach (var index in ctx.StrokeForms.Keys.OrderBy(k => k).ToList())
+                {
+                    if (spec.Lines[index].Kind == "text" || spec.Lines[index].Exprs().All(e => e.IsConstant)) continue;
+                    if (!Run(doc, "GB Famílias IA: restrições do traço " + (index + 1), () => ConstrainStroke(ctx, index), out error))
+                        report.Warnings.Add($"O traço {index + 1} ficou sem restrições ({error ?? "o Revit recusou"}).");
+                }
+                FlexCheckFlat(ctx);
             }
 
             BuildTypes(ctx);
@@ -232,6 +245,14 @@ public static class FamilyBuilder
             var far = bounds.SelectMany(b => new[] { Math.Abs(b.Min.X), Math.Abs(b.Max.X), Math.Abs(b.Min.Y), Math.Abs(b.Max.Y), Math.Abs(b.Min.Z), Math.Abs(b.Max.Z) }).DefaultIfEmpty(1000).Max();
             ctx.Reach = Math.Max(600, far + 400);
         }
+        else
+        {
+            // 2D: o desenho pode ter poucos milimetros (anotacao) ou metros (detalhe); planos e cotas acompanham o tamanho.
+            var far = ctx.Spec.Strokes.SelectMany(s => s.Points.SelectMany(p => new[] { Math.Abs(p.U) + s.Radius, Math.Abs(p.V) + s.Radius })).DefaultIfEmpty(10).Max();
+            ctx.Reach = Math.Max(2, far * 1.3);
+            ctx.Gap = ctx.Reach * 0.15;
+            ctx.Step = ctx.Reach * 0.08;
+        }
     }
 
     // ---- parametros ----
@@ -264,15 +285,22 @@ public static class FamilyBuilder
         }
 
         // Template sem plano na origem em algum eixo: cria um fixo, para as cotas terem de onde partir.
-        if (!spec.Kind.Flat && spec.Mode == Spec.FamilyMode.Parametric)
+        if (spec.Mode == Spec.FamilyMode.Parametric && (!spec.Kind.Flat || spec.Params.Count > 0))
         {
             var far = Ft(ctx.Reach);
             if (ctx.BaseX is null && ctx.Plan is not null)
                 ctx.BaseX = Pinned(doc.FamilyCreate.NewReferencePlane(new XYZ(0, far, 0), new XYZ(0, -far, 0), XYZ.BasisZ, ctx.Plan));
             if (ctx.BaseY is null && ctx.Plan is not null)
                 ctx.BaseY = Pinned(doc.FamilyCreate.NewReferencePlane(new XYZ(-far, 0, 0), new XYZ(far, 0, 0), XYZ.BasisZ, ctx.Plan));
-            if (ctx.BaseZ is null && ctx.Front is not null)
+            if (ctx.BaseZ is null && ctx.Front is not null && !spec.Kind.Flat)
                 ctx.BaseZ = Pinned(doc.FamilyCreate.NewReferencePlane(new XYZ(-far, 0, Ft(ctx.ZBase)), new XYZ(far, 0, Ft(ctx.ZBase)), XYZ.BasisY, ctx.Front));
+        }
+
+        // O template de anotacao vem com uma nota de instrucao ("Nota: altere a categoria..."): ela iria junto para o projeto.
+        if (spec.Kind.Flat)
+        {
+            var leftovers = new FilteredElementCollector(doc).OfClass(typeof(TextNote)).ToElementIds();
+            if (leftovers.Count > 0) doc.Delete(leftovers);
         }
 
         if (fm.CurrentType is null) fm.NewType(spec.Name);
@@ -528,7 +556,8 @@ public static class FamilyBuilder
                     'y' => (Pt(ctx, r.C1, 0, r.C2), XYZ.BasisY, XYZ.BasisZ),
                     _ => (Pt(ctx, r.C1, r.C2, 0), XYZ.BasisZ, XYZ.BasisY),
                 };
-                var plane = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(normal, origin));
+                // O plano do croqui passa pelo eixo; se essa coordenada e uma conta, ele nasce num plano de referencia e anda com ele.
+                var plane = HostPlane(ctx, r.Axis == 'z' ? 'y' : 'z', ((Spec.RevolveSolid)r.Source).C2, normal, origin);
                 var axisLine = Line.CreateBound(origin, origin + direction);
                 return create.NewRevolution(solid, Loops(Loop(r.Profile.Select(At).ToList())), plane, axisLine, 0, 2 * Math.PI);
             }
@@ -540,7 +569,7 @@ public static class FamilyBuilder
                 var loop = new CurveArray();
                 loop.Append(Arc.Create(bottom, top, side));
                 loop.Append(Line.CreateBound(top, bottom));
-                var plane = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(XYZ.BasisY, bottom));
+                var plane = HostPlane(ctx, 'y', ((Spec.SphereSolid)s.Source).Y, XYZ.BasisY, bottom);
                 return create.NewRevolution(solid, Loops(loop), plane, Line.CreateBound(bottom, top), 0, 2 * Math.PI);
             }
             case Spec.BlendShape b:
@@ -562,7 +591,11 @@ public static class FamilyBuilder
             {
                 var points = s.Path.Select(p => Pt(ctx, p.X, p.Y, p.Z)).ToList();
                 var normal = PathNormal(points);
-                var plane = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(normal, points[0]));
+                var flat = Math.Abs(Math.Abs(normal.X) - 1) < 1e-6 ? 'x' : Math.Abs(Math.Abs(normal.Y) - 1) < 1e-6 ? 'y' : Math.Abs(Math.Abs(normal.Z) - 1) < 1e-6 ? 'z' : ' ';
+                var first = ((Spec.SweepSolid)s.Source).Path[0];
+                var plane = flat == ' '
+                    ? SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(normal, points[0]))
+                    : HostPlane(ctx, flat, flat switch { 'x' => first.X, 'y' => first.Y, _ => first.Z }, normal, points[0]);
                 var path = new CurveArray();
                 for (var i = 1; i < points.Count; i++) path.Append(Line.CreateBound(points[i - 1], points[i]));
                 var section = new CurveArray();
@@ -582,6 +615,24 @@ public static class FamilyBuilder
             default:
                 throw new InvalidOperationException("forma desconhecida");
         }
+    }
+
+    /// <summary>
+    /// O plano de croqui de uma peca. No modo parametrico, quando a posicao dele e uma conta, ele e criado sobre o plano de
+    /// referencia daquela medida: o croqui inteiro anda junto quando o parametro muda.
+    /// </summary>
+    private static SketchPlane HostPlane(Ctx ctx, char axis, Expr position, XYZ normal, XYZ origin)
+    {
+        if (ctx.Spec.Mode == Spec.FamilyMode.Parametric && !position.IsConstant)
+        {
+            try
+            {
+                if (PlaneFor(ctx, axis, position) is { } reference && ctx.Doc.GetElement(reference) is ReferencePlane host)
+                    return SketchPlane.Create(ctx.Doc, host.Id);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException error) { Debug(ctx, "plano de croqui: " + error.Message); }
+        }
+        return SketchPlane.Create(ctx.Doc, Plane.CreateByNormalAndOrigin(normal, origin));
     }
 
     private static (XYZ Normal, XYZ Ax, XYZ Ay, XYZ Center) CylinderFrame(Ctx ctx, Spec.CylinderShape c) => c.Axis switch
@@ -608,8 +659,15 @@ public static class FamilyBuilder
         var doc = ctx.Doc;
         var view = ctx.Plan ?? throw new InvalidOperationException("O template não tem uma vista para desenhar.");
         XYZ P(Spec.P2 p) => new(Ft(p.U), Ft(p.V), 0);
-        foreach (var stroke in ctx.Spec.Strokes)
+        var strokes = ctx.Spec.StrokesAt(ctx.Values);
+        // Anotacao parametrica: arcos de ate 90 graus. Um meio-circulo preso so pelas pontas e pelo raio fica no limite (a corda
+        // e o diametro) e o Revit nao segura o raio; em quartos, pontas e raio fecham o arco sem ambiguidade.
+        var quarters = ctx.Spec.Kind.Key == "annotation" && ctx.Spec.Params.Count > 0;
+        for (var index = 0; index < strokes.Count; index++)
         {
+            if (strokes[index] is not { } stroke) continue;
+            var made = new List<Element>();
+            void Draw(Curve curve) => made.Add(doc.FamilyCreate.NewDetailCurve(view, curve));
             using var sub = new SubTransaction(doc);
             sub.Start();
             try
@@ -617,21 +675,21 @@ public static class FamilyBuilder
                 switch (stroke.Kind)
                 {
                     case "line":
-                        doc.FamilyCreate.NewDetailCurve(view, Line.CreateBound(P(stroke.Points[0]), P(stroke.Points[1])));
+                        Draw(Line.CreateBound(P(stroke.Points[0]), P(stroke.Points[1])));
                         break;
                     case "circle":
                     {
                         var c = P(stroke.Points[0]);
-                        if (stroke.Filled && TryFill(doc, view, [Arc.Create(c, Ft(stroke.Radius), 0, Math.PI, XYZ.BasisX, XYZ.BasisY), Arc.Create(c, Ft(stroke.Radius), Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY)])) break;
-                        doc.FamilyCreate.NewDetailCurve(view, Arc.Create(c, Ft(stroke.Radius), 0, Math.PI, XYZ.BasisX, XYZ.BasisY));
-                        doc.FamilyCreate.NewDetailCurve(view, Arc.Create(c, Ft(stroke.Radius), Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY));
+                        var halves = Arcs(c, Ft(stroke.Radius), 0, 2 * Math.PI, quarters ? 4 : 2);
+                        if (stroke.Filled && TryFill(doc, view, halves) is { } disc) { made.Add(disc); break; }
+                        foreach (var half in halves) Draw(half);
                         break;
                     }
                     case "arc":
                     {
                         var (a0, a1) = (Math.Min(stroke.StartDeg, stroke.EndDeg) * Math.PI / 180, Math.Max(stroke.StartDeg, stroke.EndDeg) * Math.PI / 180);
                         if (a1 - a0 >= 2 * Math.PI - 1e-6) a1 = a0 + 2 * Math.PI - 1e-3;
-                        doc.FamilyCreate.NewDetailCurve(view, Arc.Create(P(stroke.Points[0]), Ft(stroke.Radius), a0, a1, XYZ.BasisX, XYZ.BasisY));
+                        foreach (var piece in Arcs(P(stroke.Points[0]), Ft(stroke.Radius), a0, a1, quarters ? (int)Math.Ceiling((a1 - a0) / (Math.PI / 2) - 1e-9) : 1)) Draw(piece);
                         break;
                     }
                     case "poly":
@@ -641,19 +699,20 @@ public static class FamilyBuilder
                         for (var i = 0; i + 1 < points.Count; i++)
                             if (points[i].DistanceTo(points[i + 1]) > Ft(0.01)) curves.Add(Line.CreateBound(points[i], points[i + 1]));
                         if (stroke.Closed && points[^1].DistanceTo(points[0]) > Ft(0.01)) curves.Add(Line.CreateBound(points[^1], points[0]));
-                        if (stroke.Filled && stroke.Closed && TryFill(doc, view, curves)) break;
-                        foreach (var curve in curves) doc.FamilyCreate.NewDetailCurve(view, curve);
+                        if (stroke.Filled && stroke.Closed && TryFill(doc, view, curves) is { } region) { made.Add(region); break; }
+                        foreach (var curve in curves) Draw(curve);
                         break;
                     }
                     case "text":
                     {
                         var typeId = doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType);
                         if (typeId == ElementId.InvalidElementId) throw new InvalidOperationException("o template não tem tipo de texto");
-                        TextNote.Create(doc, view.Id, P(stroke.Points[0]), stroke.Text, typeId);
+                        made.Add(TextNote.Create(doc, view.Id, P(stroke.Points[0]), stroke.Text, typeId));
                         break;
                     }
                 }
                 sub.Commit();
+                ctx.StrokeForms[index] = made;
                 ctx.Report.StrokesBuilt++;
             }
             catch (Exception error) when (error is not OutOfMemoryException)
@@ -664,18 +723,24 @@ public static class FamilyBuilder
         }
     }
 
-    private static bool TryFill(Document doc, View view, IReadOnlyList<Curve> curves)
+    private static List<Curve> Arcs(XYZ center, double radius, double from, double to, int pieces)
+    {
+        pieces = Math.Max(1, pieces);
+        var step = (to - from) / pieces;
+        return Enumerable.Range(0, pieces).Select(i => (Curve)Arc.Create(center, radius, from + i * step, from + (i + 1) * step, XYZ.BasisX, XYZ.BasisY)).ToList();
+    }
+
+    private static Element? TryFill(Document doc, View view, IReadOnlyList<Curve> curves)
     {
         try
         {
             var type = new FilteredElementCollector(doc).OfClass(typeof(FilledRegionType)).FirstElementId();
-            if (type == ElementId.InvalidElementId) return false;
-            FilledRegion.Create(doc, type, view.Id, [CurveLoop.Create(curves.ToList())]);
-            return true;
+            if (type == ElementId.InvalidElementId) return null;
+            return FilledRegion.Create(doc, type, view.Id, [CurveLoop.Create(curves.ToList())]);
         }
         catch (Exception)
         {
-            return false; // sem regiao preenchida neste template: fica o contorno
+            return null; // sem regiao preenchida neste template: fica o contorno
         }
     }
 
@@ -710,7 +775,7 @@ public static class FamilyBuilder
         doc.Regenerate();
         var planeRef = plane.GetReference();
 
-        var offset = Ft(-(reach + 150 + 60 * (ctx.DimCount++ % 12)));
+        var offset = Ft(-(reach + ctx.Gap + ctx.Step * (ctx.DimCount++ % 12)));
         var line = axis switch
         {
             'x' => Line.CreateBound(new XYZ(0, offset, 0), new XYZ(Ft(value), offset, 0)),
@@ -720,13 +785,21 @@ public static class FamilyBuilder
         var refs = new ReferenceArray();
         refs.Append(baseRef);
         refs.Append(planeRef);
-        var dimension = doc.FamilyCreate.NewDimension(view, line, refs);
+        Label(ctx, doc.FamilyCreate.NewDimension(view, line, refs), axis, expr, value);
+        ctx.Planes[key] = planeRef;
+        return planeRef;
+    }
 
+    /// <summary>Constante: cota travada. Parametro: rotulo. Conta: um parametro auxiliar com a formula como rotulo.</summary>
+    private static void Label(Ctx ctx, Dimension dimension, char axis, Expr expr, double value)
+    {
         if (expr.IsConstant)
         {
-            dimension.IsLocked = true;
+            // Cota de raio nao aceita trava: nesse caso a medida fixa vira um parametro auxiliar, como as contas.
+            try { dimension.IsLocked = true; return; }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { }
         }
-        else if (expr.AsName is { } direct && value > 0)
+        if (!expr.IsConstant && expr.AsName is { } direct && value > 0)
         {
             dimension.FamilyLabel = ctx.Params[direct];
         }
@@ -742,8 +815,31 @@ public static class FamilyBuilder
             }
             dimension.FamilyLabel = helper;
         }
-        ctx.Planes[key] = planeRef;
-        return planeRef;
+    }
+
+    /// <summary>
+    /// Familia de anotacao: o Revit nao deixa criar planos de referencia, entao cada linha ou ponta e cotada direto a partir do
+    /// plano da origem (ou alinhada a ele, quando esta em cima dele).
+    /// </summary>
+    private static void PinDirect(Ctx ctx, Pin pin)
+    {
+        var doc = ctx.Doc;
+        var baseRef = pin.Axis == 'x' ? ctx.BaseX : ctx.BaseY;
+        if (baseRef is null) return;
+        var value = ctx.V(pin.Expr);
+        if (Math.Abs(value) < 0.001)
+        {
+            if (pin.Expr.IsConstant) doc.FamilyCreate.NewAlignment(pin.View, baseRef, pin.Target);
+            return;
+        }
+        var offset = Ft(-(ctx.Reach + ctx.Gap + ctx.Step * (ctx.DimCount++ % 12)));
+        var line = pin.Axis == 'x'
+            ? Line.CreateBound(new XYZ(0, offset, 0), new XYZ(Ft(value), offset, 0))
+            : Line.CreateBound(new XYZ(offset, 0, 0), new XYZ(offset, Ft(value), 0));
+        var refs = new ReferenceArray();
+        refs.Append(baseRef);
+        refs.Append(pin.Target);
+        Label(ctx, doc.FamilyCreate.NewDimension(pin.View, line, refs), pin.Axis, pin.Expr, value);
     }
 
     private static Expr Negate(Expr expr) => expr switch
@@ -785,11 +881,17 @@ public static class FamilyBuilder
                 Face(c.Axis, c.From); Face(c.Axis, c.To);
                 ConstrainCircle(ctx, c, (Extrusion)form);
                 break;
-            default:
-                return; // revolucao, tubo, transicao e esfera ficam com a forma fixa
+            case Spec.BlendSolid b:
+                Face('z', b.From); Face('z', b.To);
+                break;
         }
 
         doc.Regenerate();
+        // Os pontos do croqui (perfil, caminho) vao para os planos das suas coordenadas: e o que faz revolucao, tubo, transicao,
+        // esfera e os lados inclinados de uma extrusao acompanharem os parametros.
+        var pins = new List<Pin>();
+        try { SketchPins(ctx, solid, form, pins); }
+        catch (Exception error) when (error is not OutOfMemoryException) { pins.Clear(); }
         // As faces sao lidas todas antes de criar qualquer plano: mexer no documento invalida a geometria que esta sendo percorrida.
         var targets = new List<(char Axis, Expr Expr, Reference Face)>();
         foreach (var item in form.get_Geometry(new Options { ComputeReferences = true }))
@@ -815,6 +917,352 @@ public static class FamilyBuilder
             if (plane is null || view is null) continue;
             try { doc.FamilyCreate.NewAlignment(view, plane, faceRef); }
             catch (Autodesk.Revit.Exceptions.ApplicationException) { /* essa face fica solta; o teste de flexao mostra se a peca acompanha */ }
+        }
+        ApplyPins(ctx, pins);
+    }
+
+    // ---- pontos de croqui presos a planos ----
+
+    /// <summary>Uma referencia (linha, ponta ou centro) que deve ficar no plano de uma coordenada.</summary>
+    private sealed record Pin(View View, Reference Target, char Axis, Expr Expr);
+
+    /// <summary>Um vertice conhecido: a conta de cada coordenada, nos eixos do plano do croqui.</summary>
+    private sealed record Vertex((char Axis, Expr Expr)[] Coords);
+
+    private static View? ViewFor(Ctx ctx, char normalAxis) => normalAxis switch { 'z' => ctx.Plan, 'y' => ctx.Front, _ => ctx.Side };
+    private static double Along(XYZ point, char axis) => ToMm(point.DotProduct(AxisVector(axis)));
+    private static double Global(Ctx ctx, char axis, Expr expr) => ctx.V(expr) + (axis == 'z' ? ctx.ZBase : 0);
+
+    private static Expr Sum(Expr a, Expr b, bool minus = false)
+    {
+        if (a is Expr.Num x && b is Expr.Num y) return Expr.Constant(minus ? x.Value - y.Value : x.Value + y.Value);
+        if (b is Expr.Num { Value: 0 }) return a;
+        if (a is Expr.Num { Value: 0 }) return minus ? Negate(b) : b;
+        return new Expr.Bin(minus ? '-' : '+', a, b);
+    }
+
+    /// <summary>centro + k × raio, com k fixo (a ponta de um arco fica sempre no mesmo angulo).</summary>
+    private static Expr Offset(Expr center, Expr radius, double k)
+    {
+        if (Math.Abs(k) < 1e-4) return center;
+        if (Math.Abs(Math.Abs(k) - 1) < 1e-4) return Sum(center, radius, k < 0);
+        return Sum(center, new Expr.Bin('*', radius, Expr.Constant(Math.Round(Math.Abs(k), 4))), k < 0);
+    }
+
+    private static void ApplyPins(Ctx ctx, List<Pin> pins)
+    {
+        foreach (var pin in pins)
+        {
+            if (ctx.Spec.Kind.Key == "annotation")
+            {
+                try { PinDirect(ctx, pin); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException error) { Debug(ctx, $"pin {pin.Axis} {ctx.Formula(pin.Expr)}: {error.Message}"); }
+                continue;
+            }
+            var plane = PlaneFor(ctx, pin.Axis, pin.Expr);
+            if (plane is null) continue;
+            try { ctx.Doc.FamilyCreate.NewAlignment(pin.View, plane, pin.Target); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException) { /* fica solto; o teste de flexao mostra */ }
+        }
+    }
+
+    /// <summary>Uma restricao recusada fica solta e o teste de flexao conta; com GBFAM_DEBUG=1 o motivo vai para os avisos.</summary>
+    private static void Debug(Ctx ctx, string message)
+    {
+        if (Environment.GetEnvironmentVariable("GBFAM_DEBUG") == "1") ctx.Report.Warnings.Add("[debug] " + message.Split('\n')[0]);
+    }
+
+    private static List<CurveElement> CurvesOf(Document doc, Sketch? sketch) =>
+        sketch is null ? [] : sketch.GetAllElements().Select(doc.GetElement).OfType<CurveElement>().ToList();
+
+    /// <summary>
+    /// Linhas retas de um croqui: a que e perpendicular a um eixo vai inteira para o plano daquela coordenada; as pontas das
+    /// inclinadas vao, cada uma, para os dois planos do seu vertice. <paramref name="skipAxisLines"/>: as linhas alinhadas aos
+    /// eixos ja estao presas pelas faces (extrusao).
+    /// </summary>
+    private static void LinePins(Ctx ctx, View? view, IEnumerable<CurveElement> curves, IReadOnlyList<Vertex> vertices, bool skipAxisLines, List<Pin> pins)
+    {
+        if (view is null) return;
+        int Find(XYZ point)
+        {
+            for (var i = 0; i < vertices.Count; i++)
+                if (vertices[i].Coords.All(c => Math.Abs(Along(point, c.Axis) - Global(ctx, c.Axis, c.Expr)) < 0.05)) return i;
+            return -1;
+        }
+        var lines = curves.Where(c => c.GeometryCurve is Line)
+            .Select(c => (Line)c.GeometryCurve).Select(l => (Line: l, A: Find(l.GetEndPoint(0)), B: Find(l.GetEndPoint(1))))
+            .Where(c => c.A >= 0 && c.B >= 0).ToList();
+        var done = new HashSet<(int Vertex, char Axis)>();
+        foreach (var (line, a, b) in lines)
+            foreach (var (axis, ea) in vertices[a].Coords)
+            {
+                var eb = vertices[b].Coords.First(c => c.Axis == axis).Expr;
+                if (Math.Abs(ctx.V(ea) - ctx.V(eb)) >= 0.01) continue;
+                done.Add((a, axis));
+                done.Add((b, axis));
+                if (!skipAxisLines && line.Reference is { } reference) pins.Add(new Pin(view, reference, axis, ea.IsConstant ? eb : ea));
+            }
+        foreach (var (line, a, b) in lines)
+            foreach (var (end, vertex) in new[] { (0, a), (1, b) })
+                foreach (var (axis, expr) in vertices[vertex].Coords)
+                {
+                    if (!done.Add((vertex, axis))) continue;
+                    Reference? reference;
+                    try { reference = line.GetEndPointReference(end); } catch (Exception) { continue; }
+                    if (reference is not null) pins.Add(new Pin(view, reference, axis, expr));
+                }
+    }
+
+    /// <summary>Liga a marca de centro dos arcos (sem ela o centro nao tem referencia). Chamar antes de <see cref="ArcPins"/>.</summary>
+    private static void ShowCenters(Document doc, IEnumerable<CurveElement> curves)
+    {
+        var any = false;
+        foreach (var curve in curves.Where(c => c.GeometryCurve is Arc))
+            any |= curve.get_Parameter(BuiltInParameter.ARC_CURVE_CNTR_MRK_VISIBLE)?.Set(1) ?? false;
+        if (any) doc.Regenerate();
+    }
+
+    /// <summary>Arcos: o centro vai para os planos das duas coordenadas; com raio parametrico, as pontas vao para centro + k × raio.</summary>
+    private static void ArcPins(Ctx ctx, View? view, IEnumerable<CurveElement> curves, (char Axis, Expr Expr) c1, (char Axis, Expr Expr) c2, Expr radius, List<Pin> pins, bool radiusByDimension = false)
+    {
+        if (view is null) return;
+        foreach (var element in curves)
+        {
+            if (element.GeometryCurve is not Arc arc) continue;
+            // Com planos de referencia, o centro vai para os planos. Na anotacao (radiusByDimension) o centro nao aceita cota:
+            // as duas pontas ficam cotadas nos dois eixos e o raio ganha uma cota propria.
+            if (!radiusByDimension)
+            {
+                try
+                {
+                    // A referencia do centro do arco nao tem metodo proprio na API: e a ":1:LINEAR" do elemento.
+                    var center = Reference.ParseFromStableRepresentation(ctx.Doc, element.UniqueId + ":1:LINEAR");
+                    pins.Add(new Pin(view, center, c1.Axis, c1.Expr));
+                    pins.Add(new Pin(view, center, c2.Axis, c2.Expr));
+                }
+                catch (Exception error) { Debug(ctx, "centro: " + error.Message); }
+                if (radius.IsConstant) continue;
+            }
+            for (var end = 0; end < 2; end++)
+            {
+                Reference? reference;
+                try { reference = arc.GetEndPointReference(end); } catch (Exception) { continue; }
+                if (reference is null) continue;
+                var point = arc.GetEndPoint(end);
+                foreach (var (axis, expr) in new[] { c1, c2 })
+                {
+                    var k = (Along(point, axis) - Along(arc.Center, axis)) / ToMm(arc.Radius);
+                    pins.Add(new Pin(view, reference, axis, Offset(expr, radius, k)));
+                }
+            }
+        }
+    }
+
+    private static void SketchPins(Ctx ctx, Spec.Solid solid, Element form, List<Pin> pins)
+    {
+        var doc = ctx.Doc;
+        switch (solid)
+        {
+            case Spec.ExtrusionSolid e when form is Extrusion extrusion:
+            {
+                var (u, v, n) = e.Plane switch { "xz" => ('x', 'z', 'y'), "yz" => ('y', 'z', 'x'), _ => ('x', 'y', 'z') };
+                LinePins(ctx, ViewFor(ctx, n), CurvesOf(doc, extrusion.Sketch), e.Profile.Select(p => new Vertex([(u, p.U), (v, p.V)])).ToList(), true, pins);
+                break;
+            }
+            case Spec.RevolveSolid r when form is Revolution revolution:
+            {
+                // raio no primeiro eixo, altura no segundo; o croqui fica de frente (eixo z) ou em planta (eixos x e y)
+                var (radial, height, normal) = r.Axis switch { 'x' => ('y', 'x', 'z'), 'y' => ('x', 'y', 'z'), _ => ('x', 'z', 'y') };
+                var view = ViewFor(ctx, normal);
+                LinePins(ctx, view, CurvesOf(doc, revolution.Sketch), r.Profile.Select(p => new Vertex([(radial, Sum(r.C1, p.R)), (height, p.H)])).ToList(), false, pins);
+                // O eixo e preso sempre, mesmo com centro fixo: solto, o Revit o amarra sozinho ao plano mais proximo, e quando
+                // esse plano anda o perfil cruza o eixo.
+                if (view is not null && revolution.Axis?.GeometryCurve.Reference is { } axis) pins.Add(new Pin(view, axis, radial, r.C1));
+                break;
+            }
+            case Spec.SphereSolid s when form is Revolution ball:
+            {
+                var view = ViewFor(ctx, 'y');
+                ShowCenters(doc, CurvesOf(doc, ball.Sketch));
+                var curves = CurvesOf(doc, ball.Sketch);
+                LinePins(ctx, view, curves, [new Vertex([('x', s.X), ('z', Sum(s.Z, s.Radius, true))]), new Vertex([('x', s.X), ('z', Sum(s.Z, s.Radius))])], false, pins);
+                ArcPins(ctx, view, curves, ('x', s.X), ('z', s.Z), s.Radius, pins);
+                break;
+            }
+            case Spec.BlendSolid b when form is Blend blend:
+            {
+                var view = ViewFor(ctx, 'z');
+                LinePins(ctx, view, CurvesOf(doc, blend.BottomSketch), b.Bottom.Select(p => new Vertex([('x', p.U), ('y', p.V)])).ToList(), false, pins);
+                LinePins(ctx, view, CurvesOf(doc, blend.TopSketch), b.Top.Select(p => new Vertex([('x', p.U), ('y', p.V)])).ToList(), false, pins);
+                break;
+            }
+            case Spec.SweepSolid s when form is Sweep sweep:
+            {
+                // O caminho precisa estar num plano de frente, de lado ou em planta para ter planos de referencia onde prender.
+                var points = s.Path.Select(p => new XYZ(ctx.V(p.X), ctx.V(p.Y), ctx.V(p.Z))).ToList();
+                var normal = PathNormal(points);
+                var flat = Math.Abs(Math.Abs(normal.X) - 1) < 1e-6 ? 'x' : Math.Abs(Math.Abs(normal.Y) - 1) < 1e-6 ? 'y' : Math.Abs(Math.Abs(normal.Z) - 1) < 1e-6 ? 'z' : ' ';
+                if (flat == ' ') break;
+                Expr Coord((Expr X, Expr Y, Expr Z) p, char axis) => axis switch { 'x' => p.X, 'y' => p.Y, _ => p.Z };
+                var inPlane = "xyz".Where(a => a != flat).ToArray();
+                LinePins(ctx, ViewFor(ctx, flat), CurvesOf(doc, sweep.PathSketch), s.Path.Select(p => new Vertex([(inPlane[0], Coord(p, inPlane[0])), (inPlane[1], Coord(p, inPlane[1]))])).ToList(), false, pins);
+
+                // A secao: so quando o tamanho dela e parametrico e o primeiro trecho segue um eixo (a secao fica num plano conhecido).
+                var sized = new[] { s.Radius, s.Width, s.Height }.OfType<Expr>().Any(x => !x.IsConstant);
+                var first = (points[1] - points[0]).Normalize();
+                var along = Math.Abs(Math.Abs(first.X) - 1) < 1e-6 ? 'x' : Math.Abs(Math.Abs(first.Y) - 1) < 1e-6 ? 'y' : Math.Abs(Math.Abs(first.Z) - 1) < 1e-6 ? 'z' : ' ';
+                if (!sized || along == ' ') break;
+                var across = "xyz".Where(a => a != along).ToArray();
+                var sectionView = ViewFor(ctx, along);
+                var start = s.Path[0];
+                if (s.Radius is not null)
+                {
+                    ShowCenters(doc, CurvesOf(doc, sweep.ProfileSketch));
+                    ArcPins(ctx, sectionView, CurvesOf(doc, sweep.ProfileSketch), (across[0], Coord(start, across[0])), (across[1], Coord(start, across[1])), s.Radius, pins);
+                }
+                else if (sectionView is not null && s.Width is not null && s.Height is not null)
+                {
+                    foreach (var element in CurvesOf(doc, sweep.ProfileSketch))
+                    {
+                        if (element.GeometryCurve is not Line line || line.Reference is null) continue;
+                        foreach (var axis in across)
+                        {
+                            var (p0, p1) = (Along(line.GetEndPoint(0), axis), Along(line.GetEndPoint(1), axis));
+                            if (Math.Abs(p0 - p1) > 0.01) continue;
+                            var off = p0 - Global(ctx, axis, Coord(start, axis));
+                            var (hw, hh) = (ctx.V(s.Width) / 2, ctx.V(s.Height) / 2);
+                            Expr? size = Math.Abs(hw - hh) < 0.01 ? (axis == across[0] ? s.Width : s.Height)
+                                : Math.Abs(Math.Abs(off) - hw) < 0.05 ? s.Width : Math.Abs(Math.Abs(off) - hh) < 0.05 ? s.Height : null;
+                            if (size is not null) pins.Add(new Pin(sectionView, line.Reference, axis, Sum(Coord(start, axis), new Expr.Bin('/', size, Expr.Constant(2)), off < 0)));
+                        }
+                    }
+                }
+                break;
+            }
+        }
+    }
+
+    // ---- familias 2D ----
+
+    private static List<CurveElement> StrokeCurves(Ctx ctx, int index)
+    {
+        var doc = ctx.Doc;
+        var curves = new List<CurveElement>();
+        foreach (var element in ctx.StrokeForms[index])
+        {
+            if (element is CurveElement curve) curves.Add(curve);
+            else if (element is FilledRegion region)
+                curves.AddRange(CurvesOf(doc, new FilteredElementCollector(doc).OfClass(typeof(Sketch)).Cast<Sketch>().FirstOrDefault(k => k.OwnerId == region.Id)));
+        }
+        return curves;
+    }
+
+    private static void ConstrainStroke(Ctx ctx, int index)
+    {
+        var def = ctx.Spec.Lines[index];
+        var view = ctx.Plan;
+        var pins = new List<Pin>();
+        if (def.Kind is "circle" or "arc" && def.Radius is not null)
+        {
+            ShowCenters(ctx.Doc, StrokeCurves(ctx, index));
+            ArcPins(ctx, view, StrokeCurves(ctx, index), ('x', def.Points[0].U), ('y', def.Points[0].V), def.Radius, pins, ctx.Spec.Kind.Key == "annotation");
+        }
+        else
+        {
+            ctx.Doc.Regenerate();
+            LinePins(ctx, view, StrokeCurves(ctx, index), def.Points.Select(p => new Vertex([('x', p.U), ('y', p.V)])).ToList(), false, pins);
+        }
+        ApplyPins(ctx, pins);
+
+        // Anotacao: as pontas estao cotadas; a cota de raio fecha o arco.
+        if (ctx.Spec.Kind.Key != "annotation" || view is null || def.Kind is not ("circle" or "arc") || def.Radius is null) return;
+        foreach (var element in StrokeCurves(ctx, index))
+        {
+            if (element.GeometryCurve is not Arc arc || arc.Reference is null) continue;
+            try { Label(ctx, ctx.Doc.FamilyCreate.NewRadialDimension(view, arc.Reference, arc.Evaluate(0.5, true)), 'r', def.Radius, ctx.V(def.Radius)); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException error) { Debug(ctx, "raio: " + error.Message); }
+        }
+    }
+
+    private static (double MinX, double MinY, double MaxX, double MaxY)? Extent(IEnumerable<XYZ> points)
+    {
+        var list = points.ToList();
+        return list.Count == 0 ? null : (ToMm(list.Min(p => p.X)), ToMm(list.Min(p => p.Y)), ToMm(list.Max(p => p.X)), ToMm(list.Max(p => p.Y)));
+    }
+
+    private static (double MinX, double MinY, double MaxX, double MaxY)? Extent(Spec.Stroke stroke)
+    {
+        IEnumerable<XYZ> points = stroke.Kind switch
+        {
+            "circle" => Enumerable.Range(0, 72).Select(i => i * Math.PI / 36).Select(a => new XYZ(Ft(stroke.Points[0].U + stroke.Radius * Math.Cos(a)), Ft(stroke.Points[0].V + stroke.Radius * Math.Sin(a)), 0)),
+            "arc" => Enumerable.Range(0, 73).Select(i => (Math.Min(stroke.StartDeg, stroke.EndDeg) + Math.Abs(stroke.EndDeg - stroke.StartDeg) * i / 72) * Math.PI / 180)
+                .Select(a => new XYZ(Ft(stroke.Points[0].U + stroke.Radius * Math.Cos(a)), Ft(stroke.Points[0].V + stroke.Radius * Math.Sin(a)), 0)),
+            _ => stroke.Points.Select(p => new XYZ(Ft(p.U), Ft(p.V), 0)),
+        };
+        return Extent(points);
+    }
+
+    /// <summary>O mesmo teste de flexao, para os tracos: muda as medidas, le onde cada traco foi parar e compara com a conta.</summary>
+    private static void FlexCheckFlat(Ctx ctx)
+    {
+        var doc = ctx.Doc;
+        var spec = ctx.Spec;
+        var free = spec.Params.Where(p => p.Kind == ParamKind.Length && p.Formula is null && p.Number > 0).ToList();
+        var driven = ctx.StrokeForms.Keys.Where(i => spec.Lines[i].Kind != "text" && spec.Lines[i].Exprs().Any(e => !e.IsConstant)).OrderBy(i => i).ToList();
+        ctx.Report.Driven = driven.Count;
+        if (free.Count == 0 || driven.Count == 0) return;
+
+        var overrides = free.ToDictionary(p => p.Name, p => Math.Round(p.Number * 1.12, 2), StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<Spec.Stroke?> before, after;
+        try
+        {
+            before = spec.StrokesAt(ctx.Values);
+            after = spec.StrokesAt(spec.Values(null, overrides));
+        }
+        catch (ExprException) { return; }
+
+        using var transaction = new Transaction(doc, "GB Famílias IA: teste de flexão");
+        var quiet = new Quiet();
+        var options = transaction.GetFailureHandlingOptions();
+        options.SetFailuresPreprocessor(quiet);
+        options.SetClearAfterRollback(true);
+        transaction.SetFailureHandlingOptions(options);
+        transaction.Start();
+        try
+        {
+            foreach (var param in free)
+                ctx.Fm.Set(ctx.Params[param.Name], Ft(overrides[param.Name]));
+            doc.Regenerate();
+            foreach (var index in driven)
+            {
+                var name = $"traço {index + 1}";
+                // Arcos medidos em pontos ao longo da curva: a malha do Revit (Tessellate) corta o topo dos arcos pequenos.
+                var actual = Extent(StrokeCurves(ctx, index).Select(c => c.GeometryCurve).SelectMany(g => g is Line
+                    ? new[] { g.GetEndPoint(0), g.GetEndPoint(1) }
+                    : Enumerable.Range(0, 65).Select(i => g.Evaluate(i / 64.0, true))));
+                if (after[index] is not { } target || before[index] is not { } origin || actual is not { } got || Extent(target) is not { } want || Extent(origin) is not { } was)
+                {
+                    ctx.Report.NotFollowing.Add(name);
+                    continue;
+                }
+                // A tolerancia acompanha o tamanho da mudanca: num simbolo de 10 mm, 12% e pouco mais de 1 mm.
+                var moved = new[] { want.MinX - was.MinX, want.MinY - was.MinY, want.MaxX - was.MaxX, want.MaxY - was.MaxY }.Max(Math.Abs);
+                var tolerance = Math.Clamp(moved * 0.05, 0.01, 2);
+                var off = new[] { got.MinX - want.MinX, got.MinY - want.MinY, got.MaxX - want.MaxX, got.MaxY - want.MaxY }.Max(Math.Abs);
+                if (off < tolerance) ctx.Report.Following++;
+                else ctx.Report.NotFollowing.Add(name);
+            }
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            ctx.Report.NotFollowing.Clear();
+            ctx.Report.Following = 0;
+            ctx.Report.NotFollowing.AddRange(driven.Select(i => $"traço {i + 1}"));
+            ctx.Report.Warnings.Add($"O teste de flexão falhou ({error.Message.Split('\n')[0]}): a família pode não aceitar outras medidas.");
+        }
+        finally
+        {
+            if (transaction.HasStarted() && !transaction.HasEnded()) transaction.RollBack();
         }
     }
 
@@ -883,6 +1331,28 @@ public static class FamilyBuilder
     }
 
     /// <summary>
+    /// Tubo: confere quanto cada lado da caixa andou. Na secao retangular a API nao diz qual lado e a largura, entao cada
+    /// lado pode ter andado pela largura ou pela altura.
+    /// </summary>
+    private static bool Moved(Spec.SweepShape was, Spec.SweepShape now, BoundingBoxXYZ? before, BoundingBoxXYZ? after)
+    {
+        if (before is null || after is null) return false;
+        (double Was, double Now)[] halves = was.Round ? [(was.Radius, now.Radius)] : [(was.Width / 2, now.Width / 2), (was.Height / 2, now.Height / 2)];
+        double[] got =
+        [
+            ToMm(after.Min.X - before.Min.X), ToMm(after.Min.Y - before.Min.Y), ToMm(after.Min.Z - before.Min.Z),
+            ToMm(after.Max.X - before.Max.X), ToMm(after.Max.Y - before.Max.Y), ToMm(after.Max.Z - before.Max.Z),
+        ];
+        var wants = halves.Select(h =>
+        {
+            var (min0, max0) = was.BoundsWith(h.Was);
+            var (min1, max1) = now.BoundsWith(h.Now);
+            return new[] { min1.X - min0.X, min1.Y - min0.Y, min1.Z - min0.Z, max1.X - max0.X, max1.Y - max0.Y, max1.Z - max0.Z };
+        }).ToList();
+        return Enumerable.Range(0, 6).All(i => wants.Any(w => Math.Abs(got[i] - w[i]) < 1.0));
+    }
+
+    /// <summary>
     /// Muda os comprimentos em 12% numa transacao que e desfeita e confere, peca por peca, se a geometria foi junto. E o que
     /// permite dizer ao usuario, com base no Revit e nao na intencao, quantas pecas acompanham os parametros.
     /// </summary>
@@ -900,6 +1370,8 @@ public static class FamilyBuilder
         try { flexed = spec.Values(null, overrides); }
         catch (ExprException) { return; }
         var shapes = spec.Solids.Select(s => { try { return s.Eval(n => flexed[n]); } catch (ExprException) { return null; } }).ToList();
+        // Tubo: a caixa calculada e folgada nas pontas, entao compara-se quanto cada lado andou, e nao onde ele esta.
+        var boxesBefore = driven.Where(s => s is Spec.SweepSolid).ToDictionary(s => s.Id, s => ctx.Forms[s.Id].get_BoundingBox(null));
 
         using var transaction = new Transaction(doc, "GB Famílias IA: teste de flexão");
         var quiet = new Quiet();
@@ -916,7 +1388,11 @@ public static class FamilyBuilder
             foreach (var solid in driven)
             {
                 var expected = shapes[spec.Solids.ToList().IndexOf(solid)];
-                if (expected is not null && expected.Problem() is null && Matches(ctx, expected, ctx.Forms[solid.Id])) ctx.Report.Following++;
+                var follows = expected is not null && expected.Problem() is null
+                    && (solid is Spec.SweepSolid
+                        ? Moved((Spec.SweepShape)solid.Eval(n => ctx.Values[n]), (Spec.SweepShape)expected!, boxesBefore[solid.Id], ctx.Forms[solid.Id].get_BoundingBox(null))
+                        : Matches(ctx, expected, ctx.Forms[solid.Id]));
+                if (follows) ctx.Report.Following++;
                 else ctx.Report.NotFollowing.Add(solid.Id);
             }
         }

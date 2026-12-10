@@ -73,6 +73,9 @@ public static class FamilyPlanner
           {"type":"line","from":[0,0],"to":[100,0]}  {"type":"rect","x":[0,100],"y":[0,50],"filled":false}
           {"type":"polyline","points":[[0,0],[50,30],[100,0]],"closed":false}  {"type":"circle","center":[0,0],"radius":25}
           {"type":"arc","center":[0,0],"radius":25,"start":0,"end":90}  {"type":"text","at":[0,0],"text":"A","size":2.5}
+        Os pontos e raios de "lines" aceitam contas com parametros, como nas pecas: {"type":"rect","x":[0,"Largura"],"y":[0,"Altura"]}.
+        No modo parametrico, crie os parametros das medidas principais do desenho e escreva os tracos em funcao deles (os angulos
+        "start" e "end" e o texto ficam fixos). So entram parametros de comprimento que algum traco usa.
 
         COMO MODELAR
         - Monte o objeto com pecas simples e reconheciveis, no tamanho real de mercado. De 3 a 40 pecas; nada de detalhe menor que 3 mm.
@@ -85,8 +88,10 @@ public static class FamilyPlanner
 
     private const string ParametricHint = """
         MODO PARAMETRICO: a familia sera construida com planos de referencia e cotas, e os parametros movem a geometria no Revit.
-        Prefira caixas (box) e extrusoes com lados retos alinhados aos eixos: essas pecas acompanham os parametros em todas as
-        direcoes. Cilindros acompanham a posicao e o comprimento; revolucao, tubo, transicao e esfera ficam com a forma fixa.
+        Todas as formas acompanham os parametros: caixa, extrusao (inclusive lados inclinados), cilindro, revolucao, tubo,
+        transicao e esfera. Para isso, escreva em funcao dos parametros cada ponto que deve mudar (perfil, caminho, centro, raio).
+        O caminho de um tubo deve ficar num plano de frente, de lado ou em planta (todos os pontos com o mesmo x, o mesmo y ou
+        o mesmo z). Use caixas e extrusoes quando bastarem: sao as mais simples de editar depois.
         Cada medida que muda precisa virar uma conta com parametros que continue positiva nos tamanhos de todos os tipos.
         """;
 

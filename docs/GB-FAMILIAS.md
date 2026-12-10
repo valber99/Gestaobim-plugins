@@ -87,8 +87,9 @@ Botão **Criar com IA** no painel Famílias. Cria uma família nativa do Revit (
 6. **Criar família** constrói no Revit, salva o .rfa na pasta escolhida e, se marcado, carrega no projeto aberto.
 
 O resultado conta o que foi criado e traz o **teste de flexão**: o plugin muda as medidas dentro do Revit e confere,
-peça por peça, se a geometria acompanhou. Peças de forma livre (revolução, tubo, transição, esfera) ficam com a forma
-fixa mesmo no modo paramétrico, porque a API do Revit não cria cotas dentro do croqui.
+peça por peça (ou traço por traço, nas famílias 2D), se a geometria acompanhou. No modo paramétrico todas as formas
+acompanham: caixa, extrusão, cilindro, revolução, tubo, transição e esfera, e também os traços de item de detalhe e de
+anotação. O caminho de um tubo precisa estar num plano de frente, de lado ou em planta.
 
 A IA usa a mesma configuração dos outros plugins (painel **IA → Configurar IA**). São necessários os templates de
 família (.rft) do conteúdo do Revit; se não estiverem na pasta padrão, indique-a em **Pasta de templates…**.

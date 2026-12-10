@@ -461,14 +461,10 @@ public static class FamilyAiWindow
             notesPanel.Children.Clear();
             if (!string.IsNullOrWhiteSpace(spec.Notes))
                 notesPanel.Children.Add(new TextBlock { Text = "A IA supôs: " + spec.Notes, Foreground = AiUi.TitleFg, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) });
-            if (spec.Mode == FamilyMode.Parametric && !spec.Kind.Flat)
-            {
-                var loose = spec.Solids.Count(s => s is RevolveSolid or SweepSolid or BlendSolid or SphereSolid);
-                if (loose > 0)
-                    notesPanel.Children.Add(new TextBlock { Text = $"{loose} peça(s) de forma livre (revolução, tubo, transição, esfera) ficam com a forma fixa: o Revit não as liga aos parâmetros pela API.", Foreground = AiUi.WarnFg, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) });
-            }
-            if (spec.Kind.Flat)
-                notesPanel.Children.Add(new TextBlock { Text = "Família 2D: o desenho é fixo, sem parâmetros de medida.", Foreground = AiUi.MutedFg, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) });
+            if (spec.Kind.Flat && spec.Params.Count == 0)
+                notesPanel.Children.Add(new TextBlock { Text = spec.Mode == FamilyMode.Parametric
+                    ? "Família 2D sem parâmetros: a IA desenhou com medidas fixas. Peça no ajuste por conversa, por exemplo, \"crie os parâmetros Largura e Altura\"."
+                    : "Família 2D no modo forma fiel: o desenho é fixo, sem parâmetros de medida.", Foreground = AiUi.MutedFg, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 4) });
             foreach (var fix in fixes.Take(12))
                 notesPanel.Children.Add(new TextBlock { Text = $"• {fix.Where}: {fix.Message}", Foreground = AiUi.MutedFg, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 1, 0, 1) });
             notesCard.Visibility = notesPanel.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

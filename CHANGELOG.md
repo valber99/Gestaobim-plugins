@@ -5,6 +5,28 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## 0.8.1 — Criar com IA: tudo paramétrico
+
+### GB Famílias
+
+#### Mudado
+- **Revolução, tubo, transição e esfera acompanham os parâmetros.** Antes ficavam com a forma fixa mesmo no modo paramétrico. Agora cada ponto do croqui (perfil, caminho, centro, raio) fica preso ao plano de referência da sua medida, e o croqui inteiro nasce sobre um plano de referência quando a posição dele é uma conta.
+- **Extrusões com lados inclinados** (trapézios, chanfros) também acompanham: os vértices ficam presos, não só as faces alinhadas aos eixos.
+- **Famílias 2D com parâmetros**: item de detalhe e anotação aceitam medidas e tipos. Linhas, polilinhas, retângulos, regiões preenchidas, círculos e arcos ficam ligados aos parâmetros (no item de detalhe, por planos de referência; na anotação, que não aceita planos novos, por cotas rotuladas a partir da origem). O texto continua fixo.
+- **Teste de flexão também no 2D**, traço por traço, com a mesma mensagem honesta no resultado.
+- A prévia 2D acompanha os campos de medidas.
+
+#### Corrigido
+- Vaso sanitário, luminárias e outras peças torneadas fora do centro perdiam a ligação com os parâmetros de profundidade (o croqui ficava num plano fixo).
+- **Anotação**: a nota de instrução do template da Autodesk ("Nota: Altere a categoria de família…") ficava dentro do símbolo criado e aparecia no projeto. O construtor agora a remove.
+- O eixo de uma revolução podia ser arrastado por um plano vizinho ao mudar a largura ("o perfil não pode cruzar o eixo").
+
+#### Limites conhecidos
+- Tubo: o caminho precisa estar num plano de frente, de lado ou em planta; o tamanho da seção só acompanha quando o primeiro trecho segue um eixo.
+- Em arcos 2D, os ângulos de início e fim são fixos; o texto não muda de lugar com os parâmetros.
+- No modo "forma fiel" nada mudou: a geometria continua fixa.
+
+
 ## 0.8.0 — Criar famílias com IA
 
 ### GB Famílias

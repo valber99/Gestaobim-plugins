@@ -242,6 +242,74 @@ public class AiFamilyTests
         System.Xml.Linq.XDocument.Parse(svg);
     }
 
+    private const string Perfil = """
+        {"name":"Perfil","parameters":[{"name":"Largura","type":"length","value":200},{"name":"Altura","type":"length","value":100},{"name":"Raio","type":"length","value":20},
+           {"name":"Sem Uso","type":"length","value":5},{"name":"Meio","type":"length","formula":"Largura / 2"}],
+         "types":[{"name":"P","values":{"Largura":200}},{"name":"G","values":{"Largura":300,"Altura":150}},{"name":"Ruim","values":{"Largura":0}}],
+         "lines":[{"type":"rect","x":[0,"Largura"],"y":[0,"Altura"]},{"type":"circle","center":["Meio","Altura/2"],"radius":"Raio"},
+                  {"type":"line","from":[0,0],"to":["Largura","Altura"]},{"type":"text","at":[0,-10],"text":"P"}]}
+        """;
+
+    [Fact]
+    public void ParametricFlatFamiliesKeepTheParametersTheLinesUse()
+    {
+        var result = FamilySpecParser.Parse(Perfil, FamilyMode.Parametric, "detail");
+        var spec = result.Spec!;
+        // "Sem Uso" sai; "Meio" (formula) fica, e com ele a Largura de que depende.
+        Assert.Equal(["Altura", "Largura", "Meio", "Raio"], spec.Params.Select(p => p.Name).OrderBy(n => n));
+        Assert.Equal(["P", "G"], spec.Types.Select(t => t.Name));
+        Assert.Contains(result.Fixes, f => f.Where.Contains("Ruim"));
+
+        var big = spec.StrokesAt(spec.Values(spec.Types[1]));
+        Assert.Equal(new P2(300, 150), big[0]!.Points[2]);
+        Assert.Equal(new P2(150, 75), big[1]!.Points[0]);
+        Assert.Equal(20, big[1]!.Radius);
+    }
+
+    [Fact]
+    public void FaithfulFlatFamiliesFreezeTheDrawing()
+    {
+        var spec = FamilySpecParser.Parse(Perfil, FamilyMode.Faithful, "detail").Spec!;
+        Assert.Empty(spec.Params);
+        Assert.Empty(spec.Types);
+        Assert.All(spec.Lines, l => Assert.All(l.Exprs(), e => Assert.True(e.IsConstant)));
+        Assert.Equal(new P2(200, 100), spec.StrokesAt()[0]!.Points[2]);
+    }
+
+    [Fact]
+    public void EditedValuesMoveTheFlatDrawingAndRefuseOnesThatCollapseIt()
+    {
+        var spec = FamilySpecParser.Parse(Perfil, FamilyMode.Parametric, "detail").Spec!;
+        var edited = spec.WithValues(new Dictionary<string, double> { ["Largura"] = 260 }).Spec!;
+        Assert.Equal(260, edited.Strokes[0].Points[1].U);
+        Assert.Equal(130, edited.Strokes[1].Points[0].U);
+
+        var collapsed = spec.WithValues(new Dictionary<string, double> { ["Raio"] = 0 });
+        Assert.Null(collapsed.Spec);
+        Assert.Contains(collapsed.Errors, e => e.Where == "lines");
+    }
+
+    [Fact]
+    public void FlatPreviewFollowsTheValues()
+    {
+        var spec = FamilySpecParser.Parse(Perfil, FamilyMode.Parametric, "detail").Spec!;
+        var small = FamilyPreview.Build(spec).Caption;
+        var large = FamilyPreview.Build(spec, spec.Values(spec.Types[1])).Caption;
+        Assert.NotEqual(small, large);
+    }
+
+    [Fact]
+    public void SweepBoundsOnlyGrowAcrossThePath()
+    {
+        var spec = Parse("""
+            {"name":"Tubo","parameters":[{"name":"Altura","type":"length","value":700}],
+             "solids":[{"id":"t","shape":"sweep","path":[[0,0,0],[0,0,"Altura"],[300,0,"Altura"]],"radius":15}]}
+            """);
+        var (min, max) = spec.Shapes()[0].Bounds();
+        Assert.Equal((-15, -15, 0), (min.X, min.Y, min.Z));
+        Assert.Equal((300, 15, 715), (max.X, max.Y, max.Z));
+    }
+
     [Fact]
     public void FlatPreviewHasOneView()
     {
