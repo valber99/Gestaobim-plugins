@@ -11,6 +11,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- IAiGateway e JsonExtract, para o criador de familias com IA (pasta Ai). -->
+    <ProjectReference Include="..\GBAi.Shared\GBAi.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Sem o pacote de binarios nativos: quem hospeda escolhe (o add-in usa o winsqlite3 do Windows, os testes o e_sqlite3). -->
     <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="8.*" />
   </ItemGroup>

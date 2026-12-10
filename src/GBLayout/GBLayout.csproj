@@ -12,7 +12,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>GBLayout</AssemblyName>
     <RootNamespace>Gestaobim.Layout</RootNamespace>
-    <Version>0.7.0</Version>
+    <Version>0.8.0</Version>
     <Company>Gestão BIM</Company>
     <Product>GB Layout</Product>
     <Description>Estudos rápidos de layout com IA e ArchLang: gera 4 opções em paralelo a partir do projeto, imagem, PDF ou DWG, refina por chat e executa a planta no Revit.</Description>

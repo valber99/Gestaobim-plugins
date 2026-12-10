@@ -70,6 +70,29 @@ quando você termina (Esc encerra). Detalhes:
   família no Navegador de Projeto.
 - Carregar a família e posicionar são operações separadas do Revit: para desfazer tudo, use Ctrl+Z mais de uma vez.
 
+### Criar com IA
+
+Botão **Criar com IA** no painel Famílias. Cria uma família nativa do Revit (.rfa) a partir de uma descrição.
+
+1. **Descreva** a família ("mesa de jantar de madeira com 4 pés de aço, 160 x 90, com um tipo de 200 x 100"). Em vez do
+   texto, ou junto com ele, você pode **anexar** uma foto, um croqui ou uma ficha técnica em PDF (até 3 páginas), ou
+   **selecionar elementos no modelo** antes de abrir a janela (o plugin envia as medidas deles).
+2. Escolha a **categoria** (mobiliário, armários, genérico, louças, equipamento, luminária, porta, janela, item de
+   detalhe ou anotação) e o **tipo de família**:
+   - *Paramétrica*: as medidas movem as peças. Cada medida vira um plano de referência com cota rotulada.
+   - *Forma fiel*: prioriza a aparência; a geometria fica fixa.
+3. **Gerar família**. A prévia mostra perspectiva, planta, frente e lateral das peças que o Revit vai construir.
+4. Ajuste: mude as **medidas** nos campos (Enter ou "Atualizar prévia") ou escreva o que mudar em **Ajustar por conversa**.
+5. **Gerar imagem ilustrativa** é opcional: a IA desenha o objeto para você conferir o estilo.
+6. **Criar família** constrói no Revit, salva o .rfa na pasta escolhida e, se marcado, carrega no projeto aberto.
+
+O resultado conta o que foi criado e traz o **teste de flexão**: o plugin muda as medidas dentro do Revit e confere,
+peça por peça, se a geometria acompanhou. Peças de forma livre (revolução, tubo, transição, esfera) ficam com a forma
+fixa mesmo no modo paramétrico, porque a API do Revit não cria cotas dentro do croqui.
+
+A IA usa a mesma configuração dos outros plugins (painel **IA → Configurar IA**). São necessários os templates de
+família (.rft) do conteúdo do Revit; se não estiverem na pasta padrão, indique-a em **Pasta de templates…**.
+
 ### Sem internet
 
 A busca, os filtros, a busca por IA, os favoritos e as coleções funcionam normalmente. Só **inserir uma família que

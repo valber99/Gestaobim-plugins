@@ -90,6 +90,8 @@ O QUE VEM NESTE INSTALADOR
   - GB Familias: biblioteca de familias com busca por texto e por IA (aceita imagem), filtros e favoritos.
     Vem com o CATALOGO (versao ${catalogVersion}: previews, descricoes e dados de busca) e a busca por IA, que roda no
     seu computador. Os arquivos das familias (.rfa) NAO vem aqui: cada um e baixado do servidor quando voce o insere.
+    CRIAR COM IA: descreva a familia (ou anexe foto, croqui, ficha tecnica em PDF, ou selecione elementos do modelo),
+    confira a previa, ajuste as medidas e o plugin cria a familia nativa do Revit (.rfa), parametrica ou de forma fiel.
   - GB Cotas: cota a planta aberta (paredes, aberturas e eixos) com cotas nativas do Revit, sem sobreposicao. Funciona
     so por regras; com IA, ela sugere quais cadeias criar e o plugin confere tudo antes de cotar.
   - GB Render: gera o render da vista 3D aberta com IA a partir de quatro camadas alinhadas (clay, cores por elemento,
@@ -117,14 +119,15 @@ BUSCA POR IA (GB Familias)
   clip-ViT-B-32-text) e multilingual-e5-small (huggingface.co/intfloat/multilingual-e5-small). A licenca de cada
   modelo e a do repositorio de origem.
 
-IA DO GB COTAS E DO GB RENDER (opcional, painel IA > Configurar IA)
+IA DO GB COTAS, GB RENDER, GB LAYOUT E DO "CRIAR COM IA" DO GB FAMILIAS (opcional, painel IA > Configurar IA)
   Usa um gateway local, o CLIProxyAPI original (github.com/router-for-me/CLIProxyAPI, licenca MIT), em
   %APPDATA%\GestaoBIM\Tools\cliproxyapi. Ele so escuta neste computador (127.0.0.1), com uma senha nova a cada sessao,
   e fecha junto com o Revit. Voce escolhe como pagar a IA: com a sua chave de API (Gemini, Claude ou OpenAI; guardada
   cifrada no Windows) ou entrando com a sua assinatura (Claude Code, ChatGPT Codex ou Antigravity). Entrar com a
   assinatura pode ir contra os termos de uso do provedor: o plugin avisa e so continua se voce aceitar.
-  O que vai para a IA: o resumo da planta (GB Cotas) ou as imagens e a lista de objetos da vista (GB Render). Nada e
-  enviado sem voce clicar.
+  O que vai para a IA: o resumo da planta (GB Cotas), as imagens e a lista de objetos da vista (GB Render) ou, no
+  Criar com IA do GB Familias, a descricao, os anexos e as medidas dos elementos selecionados. Nada e enviado sem
+  voce clicar.
 
 DWG EXPORT
   Usa o cadcraft-cli original (github.com/storytold/cadcraft), em %APPDATA%\GestaoBIM\Tools\cadcraft, com a licenca dele.

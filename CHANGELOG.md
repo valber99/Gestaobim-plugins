@@ -5,6 +5,29 @@ Antes disso, cada um tinha a sua: **GB DWG Export** com tag `dwg-v<versão>` (pr
 com `familias-v<versão>` (prefixo "Famílias") e GB Material Studio com `v<versão>`.
 
 
+## 0.8.0 — Criar famílias com IA
+
+### GB Famílias
+
+#### Novo
+- **Criar com IA** (botão novo no painel Famílias): descreva a família e o plugin cria uma **família nativa do Revit (.rfa)**. A entrada pode ser um texto, uma foto ou croqui, uma ficha técnica em PDF ou os elementos selecionados no modelo.
+- **Prévia antes de criar**: perspectiva, planta, frente e lateral desenhadas das mesmas peças que o Revit vai construir. Nada é criado antes de "Criar família".
+- **Imagem ilustrativa opcional**: a IA desenha o objeto para conferir o estilo; pode servir de referência para a modelagem.
+- **Dois modos**, à escolha em cada família:
+  - *Paramétrica*: cada medida vira um plano de referência com cota rotulada, e as faces ficam travadas nos planos — os parâmetros movem a geometria, e os tipos saem com medidas diferentes.
+  - *Forma fiel*: prioriza a aparência (revolução, tubo, transição), com a geometria fixa.
+- **Categorias**: mobiliário, armários, modelo genérico, louças e metais, equipamento, luminária, **porta e janela** (hospedadas em parede, com o vão ligado a Largura e Altura), **item de detalhe** e **anotação** (2D).
+- **Ajustes**: edite as medidas na janela (a prévia acompanha) ou peça a mudança por escrito ("acrescente uma prateleira") e a IA devolve a família ajustada.
+- **Teste de flexão honesto**: depois de construir, o plugin muda as medidas dentro do Revit e confere peça por peça se a geometria foi junto. O resultado diz quantas acompanharam e quais ficaram fixas.
+- **Destino**: salva o .rfa numa pasta à escolha e, se quiser, carrega no projeto aberto e já oferece posicionar.
+- Materiais com cor, parâmetros de visibilidade (sim/não), fórmulas entre parâmetros e vazios (recortes).
+
+#### Limites conhecidos
+- No modo paramétrico, caixas, extrusões de lados retos e cilindros acompanham os parâmetros; revolução, tubo, transição e esfera ficam com a forma fixa (a API do Revit não cria cotas dentro do croqui). A janela avisa antes, e o teste de flexão confirma depois.
+- Famílias 2D (detalhe e anotação) saem com o desenho fixo, sem parâmetros.
+- Precisa dos templates de família (.rft) do conteúdo do Revit. Se não estiverem na pasta padrão, indique a pasta em "Pasta de templates…".
+
+
 ## 0.7.0 — GB Cotas revisado e ArchLang no instalador
 
 ### GB Cotas

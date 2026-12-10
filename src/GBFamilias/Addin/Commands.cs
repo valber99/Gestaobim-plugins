@@ -37,6 +37,14 @@ public sealed class OpenLibraryCommand : IExternalCommand
         CommandRunner.Run(commandData, ref message, _ => BrowserWindow.ShowOrActivate());
 }
 
+/// <summary>Criar com IA: a janela devolve a familia aprovada e o construtor a cria no Revit, salva e carrega.</summary>
+[Transaction(TransactionMode.Manual)]
+public sealed class CreateWithAiCommand : IExternalCommand
+{
+    public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+        CommandRunner.Run(commandData, ref message, FamilyAiFlow.Run);
+}
+
 [Transaction(TransactionMode.Manual)]
 public sealed class SettingsCommand : IExternalCommand
 {

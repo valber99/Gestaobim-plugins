@@ -58,6 +58,9 @@ public sealed class App : IExternalApplication
 
         panel.AddItem(Button("GBFamLibrary", "Biblioteca", typeof(OpenLibraryCommand).FullName!, "biblioteca",
             "Abre a biblioteca de famílias: busca por texto ou imagem, filtros, categorias, favoritos e coleções. Insere a família no projeto."));
+        panel.AddItem(Button("GBFamCreateAi", "Criar\ncom IA", typeof(CreateWithAiCommand).FullName!, "criar-ia",
+            "Cria uma família nativa do Revit a partir de um texto, foto, croqui, ficha técnica em PDF ou da seleção do modelo. " +
+            "Mostra a prévia, deixa ajustar as medidas e salva o .rfa (paramétrica ou de forma fiel)."));
         panel.AddItem(Button("GBFamSettings", "Configurações", typeof(SettingsCommand).FullName!, "config",
             "Pasta das famílias baixadas, limite de cache e conta do servidor."));
         UpdateNotifier.Start(application);
